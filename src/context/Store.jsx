@@ -78,8 +78,32 @@ function categorySlug(value) {
   return match?.slug || slugify(raw) || 'sarees';
 }
 
+function normalizeProductImages(p, local) {
+  const hasExplicit = Array.isArray(p?.images);
+  const rawList = hasExplicit ? p.images : (local?.images || []);
+  const single = sheetImage(p?.image_url || p?.img || '');
+  const seen = new Set();
+  const list = [];
+  const push = (src) => {
+    const clean = sheetImage(String(src || '').trim());
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    list.push(clean);
+  };
+  if (!hasExplicit && single) push(single);
+  for (const item of rawList) push(item);
+  if (hasExplicit && single && !seen.has(single)) {
+    // Only append single fallback if explicit array was empty
+    if (!list.length) push(single);
+  }
+  if (!list.length && local?.image_url) push(local.image_url);
+  if (!list.length) push(BRAND.logo);
+  return list;
+}
+
 function normalizeProduct(p, local) {
-  const image = sheetImage(p.image_url || p.img) || local?.image_url || BRAND.logo;
+  const images = normalizeProductImages(p, local);
+  const image = images[0] || BRAND.logo;
   const stock = p.stock == null || p.stock === '' ? (local?.stock ?? 1) : Number(p.stock);
   return {
     id: p.id || local?.id || `RKS-${Date.now()}`,
@@ -93,7 +117,7 @@ function normalizeProduct(p, local) {
     description: p.description || p.desc || local?.description || 'Premium ethnic wear from Rakesh Cloth Stores, Kurmannapalem.',
     image_url: image,
     img: image,
-    images: Array.isArray(p.images) && p.images.length ? p.images : [image],
+    images,
     available: String(p.available || 'YES').toUpperCase() === 'NO' ? 'NO' : 'YES',
     active: String(p.available || 'YES').toUpperCase() === 'NO' ? 0 : 1,
     isTest: Boolean(p.isTest ?? local?.isTest),
@@ -928,6 +952,8 @@ export function StoreProvider({ children }) {
       sku.toUpperCase().startsWith('DELETE-TEST') ||
       name.toUpperCase().includes('DELETE TEST')
     );
+    const draftImages = Array.isArray(draft.images) ? draft.images.filter(Boolean) : [];
+    const primaryImg = (draftImages[0] || draft.img || draft.image_url || '').trim() || BRAND.logo;
     const product = normalizeProduct({
       id: draft.id || `RKS-${Date.now()}`,
       sku,
@@ -937,13 +963,15 @@ export function StoreProvider({ children }) {
       stock: draft.stock === '' || draft.stock == null ? 1 : Number(draft.stock),
       badge: draft.badge || (isTest ? 'TEST' : 'NEW'),
       fabric: draft.fabric || '',
-      img: (draft.img || draft.image_url || '').trim() || BRAND.logo,
+      img: primaryImg,
+      image_url: primaryImg,
+      images: draftImages.length ? draftImages : [primaryImg],
       desc: (draft.desc || draft.description || '').trim(),
       available: 'YES',
       isTest,
     });
-    if (String(product.image_url || '').startsWith('data:')) {
-      return { ok: false, error: 'Save the photo with Take photo or Gallery first so every phone can see it.' };
+    if ((product.images || []).some((u) => String(u).startsWith('data:'))) {
+      return { ok: false, error: 'Save photos with Take photo or Gallery first so every phone can see them.' };
     }
     const password = sessionStorage.getItem('rks_admin_pw') || '';
     try {
@@ -974,7 +1002,18 @@ export function StoreProvider({ children }) {
 
   const updateProduct = async (id, patch) => {
     const current = productById(id);
-    const next = normalizeProduct({ ...(current || {}), ...patch, id });
+    const mergedPatch = { ...patch };
+    if (Array.isArray(patch.images)) {
+      const cleanList = patch.images.map((u) => String(u || '').trim()).filter(Boolean);
+      const primary = cleanList[0] || patch.image_url || patch.img || BRAND.logo;
+      mergedPatch.images = cleanList.length ? cleanList : [primary];
+      mergedPatch.image_url = primary;
+      mergedPatch.img = primary;
+    }
+    const next = normalizeProduct({ ...(current || {}), ...mergedPatch, id }, current);
+    if ((next.images || []).some((u) => String(u).startsWith('data:'))) {
+      return { ok: false, error: 'Save photos with Take photo or Gallery first so every phone can see them.' };
+    }
     const password = sessionStorage.getItem('rks_admin_pw') || '';
     try {
       const live = await saveLiveProduct(password, next);
@@ -984,9 +1023,9 @@ export function StoreProvider({ children }) {
       return { ok: false, error: 'Could not update the live website. Try again.' };
     }
     if (scriptUrl) {
-      try { await postAction(scriptUrl, 'updateproduct', { password, id, ...patch }); } catch { /* live site already updated */ }
+      try { await postAction(scriptUrl, 'updateproduct', { password, id, ...mergedPatch }); } catch { /* live site already updated */ }
     }
-    return { ok: true };
+    return { ok: true, product: next };
   };
 
   const deleteProduct = async (id) => {

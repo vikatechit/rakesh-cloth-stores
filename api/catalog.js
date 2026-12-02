@@ -1,9 +1,10 @@
 import {
-  cleanupUnusedBlobImage,
+  cleanupUnusedBlobImages,
   extractAdminPassword,
   hashPassword,
   json,
   mutateCatalog,
+  normalizeImageList,
   passwordOk,
   publicProduct,
   readCatalog,
@@ -47,15 +48,16 @@ export async function performDeleteProduct(id, password) {
   }
 
   const savedProducts = activeOnly(result.saved.products);
-  const imageUrl = deletedProduct?.image_url || deletedProduct?.img || '';
-  const imageCleanedUp = await cleanupUnusedBlobImage(imageUrl, result.saved.products);
+  const deletedUrls = normalizeImageList(deletedProduct);
+  const cleanedCount = await cleanupUnusedBlobImages(deletedUrls, result.saved.products);
 
   return {
     status: 200,
     body: {
       ok: true,
       deletedId: cleanId,
-      imageCleanedUp,
+      imageCleanedUp: cleanedCount > 0,
+      cleanedImagesCount: cleanedCount,
       products: savedProducts,
       inventory: result.saved.inventory,
       version: result.saved.version,
@@ -146,6 +148,7 @@ export default async function handler(req, res) {
       return json(res, 400, { ok: false, error: 'Item name is required.' });
     }
 
+    let removedImages = [];
     const result = await mutateCatalog((current) => {
       if (!passwordOk(password, current)) {
         return { abort: true, status: 401, body: { ok: false, error: 'Unauthorized' } };
@@ -170,6 +173,9 @@ export default async function handler(req, res) {
       const products = [...current.products];
       const stamped = { ...incoming, available: 'YES', updatedAt: new Date().toISOString() };
       if (existingIdx >= 0) {
+        const previousImages = normalizeImageList(products[existingIdx]);
+        const nextSet = new Set(stamped.images || []);
+        removedImages = previousImages.filter((u) => !nextSet.has(u));
         products[existingIdx] = { ...products[existingIdx], ...stamped, id: products[existingIdx].id };
       } else {
         products.unshift(stamped);
@@ -179,6 +185,10 @@ export default async function handler(req, res) {
     });
 
     if (result.abort) return json(res, result.status, result.body);
+
+    if (removedImages.length) {
+      await cleanupUnusedBlobImages(removedImages, result.saved.products);
+    }
 
     return json(res, 200, {
       ok: true,

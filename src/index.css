@@ -2121,12 +2121,100 @@ button, input, select, textarea {
   align-items: start;
 }
 
-.product-modal-gallery img {
+.rks-slider {
+  display: grid;
+  gap: 12px;
+  outline: none;
+  min-width: 0;
+}
+
+.rks-slider-viewport {
+  position: relative;
   width: 100%;
   height: 480px;
-  object-fit: cover;
+  background: #031811;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-gold);
+  overflow: hidden;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rks-slider-track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.rks-slider-track.is-dragging {
+  transition: none;
+}
+
+.rks-slider-slide {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #031811;
+}
+
+.rks-slider-slide img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.rks-slider-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(212, 175, 55, 0.65);
+  background: rgba(4, 28, 21, 0.86);
+  color: var(--gold-400);
+  font-size: 24px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transition: background 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+}
+
+.rks-slider-arrow:hover {
+  background: var(--gold-gradient);
+  color: #041c15;
+  border-color: var(--gold-400);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.rks-slider-prev { left: 10px; }
+.rks-slider-next { right: 10px; }
+
+.rks-slider-counter {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  z-index: 4;
+  background: rgba(4, 28, 21, 0.88);
+  border: 1px solid rgba(212, 175, 55, 0.5);
+  color: var(--gold-300);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 .product-modal-info h2 {
@@ -3162,27 +3250,103 @@ button, input, select, textarea {
 .rks-thumbs {
   display: flex;
   gap: 8px;
-  margin-top: 10px;
-  flex-wrap: wrap;
+  margin-top: 2px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
 }
 
 .rks-thumbs button {
-  border: 1px solid var(--border-gold);
-  background: transparent;
+  flex: 0 0 auto;
+  border: 2px solid rgba(212, 175, 55, 0.28);
+  background: #031811;
   padding: 0;
   border-radius: 6px;
   overflow: hidden;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: border-color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
 }
 
 .rks-thumbs button.active {
   border-color: var(--gold-400);
+  opacity: 1;
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.45);
 }
 
 .rks-thumbs img {
-  width: 64px;
-  height: 72px;
+  width: 62px;
+  height: 74px;
   object-fit: cover;
   display: block;
+}
+
+.multi-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.multi-photo-card {
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-sm);
+  background: rgba(4, 28, 21, 0.85);
+  padding: 6px;
+  display: grid;
+  gap: 6px;
+}
+
+.multi-photo-card.is-primary {
+  border-color: var(--gold-400);
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.35);
+}
+
+.multi-photo-thumb {
+  position: relative;
+  height: 112px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #031811;
+}
+
+.multi-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.multi-photo-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgba(4, 28, 21, 0.9);
+  color: var(--gold-400);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.multi-photo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+@media (max-width: 900px) {
+  .rks-slider-viewport {
+    height: min(74vw, 360px);
+  }
+  .rks-slider-arrow {
+    width: 36px;
+    height: 36px;
+    font-size: 22px;
+  }
 }
 
 .rks-status-banner {

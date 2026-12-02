@@ -11,7 +11,7 @@ import { PHOTO_ACCEPT } from '../lib/image';
 
 const STATUSES = ['New', 'Confirmed', 'Packed', 'Out for delivery', 'Delivered', 'Cancelled'];
 const EMPTY_ADDRESS = { id: '', label: '', line1: '', line2: '', city: '', state: '', pin: '' };
-const EMPTY_PRODUCT = { name: '', sku: '', category: 'sarees', customCategory: '', price: '', stock: '1', badge: 'NEW', fabric: '', img: '', desc: '', isTest: false };
+const EMPTY_PRODUCT = { name: '', sku: '', category: 'sarees', customCategory: '', price: '', stock: '1', badge: 'NEW', fabric: '', images: [], desc: '', isTest: false };
 
 function PasswordField({ label, value, onChange, autoComplete }) {
   const [show, setShow] = useState(false);
@@ -34,6 +34,7 @@ export default function Admin() {
   const [gate, setGate] = useState(false);
   const [gatePw, setGatePw] = useState('');
   const [draft, setDraft] = useState(EMPTY_PRODUCT);
+  const [editProduct, setEditProduct] = useState(null);
   const [pwForm, setPwForm] = useState({ current: '', next: '' });
   const [sheet, setSheet] = useState(store.scriptUrl);
   const [waInput, setWaInput] = useState(store.whatsappDisplay);
@@ -45,20 +46,52 @@ export default function Admin() {
   const [catForm, setCatForm] = useState({ title: '', cta: 'SHOP →', image_url: '' });
   const [busy, setBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoProgress, setPhotoProgress] = useState('');
   const [deletingId, setDeletingId] = useState('');
 
-  const pickProductPhoto = async (file, onUrl) => {
-    if (!file) return;
+  const pickProductImages = async (files, onAppendUrl) => {
+    const list = [...(files || [])].filter(Boolean);
+    if (!list.length) return;
     setPhotoBusy(true);
     setError('');
-    const result = await store.saveProductPhoto(file);
-    setPhotoBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+    let uploaded = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      setPhotoProgress(`Uploading ${i + 1}/${list.length}…`);
+      const result = await store.saveProductPhoto(list[i]);
+      if (!result.ok) {
+        setError(result.error);
+        break;
+      }
+      onAppendUrl(result.url);
+      uploaded += 1;
     }
-    onUrl(result.url);
-    setNotice(result.warning || 'Photo ready. Publish the piece to show it on the live website.');
+    setPhotoBusy(false);
+    setPhotoProgress('');
+    if (uploaded > 0) {
+      setNotice(`${uploaded} photo${uploaded > 1 ? 's' : ''} ready. Save or publish the piece to update the live website.`);
+    }
+  };
+
+  const openEditProduct = (p) => {
+    const knownCat = CATEGORIES.some((c) => c.slug === p.category) || p.category === 'Test Products';
+    const imgs = Array.isArray(p.images) && p.images.length
+      ? p.images
+      : (p.image_url || p.img ? [p.image_url || p.img] : []);
+    setError('');
+    setEditProduct({
+      id: p.id,
+      name: p.name || '',
+      sku: p.sku || '',
+      category: knownCat ? p.category : '__custom__',
+      customCategory: knownCat ? '' : (p.category || ''),
+      price: String(p.price ?? ''),
+      stock: String(p.stock ?? 1),
+      badge: p.badge || '',
+      fabric: p.fabric || '',
+      images: imgs,
+      desc: p.description || p.desc || '',
+      isTest: Boolean(p.isTest),
+    });
   };
 
   const stats = useMemo(() => {
@@ -309,12 +342,20 @@ export default function Admin() {
               </div>
             </div>
             <div className="form-group">
-              <label>Product photo</label>
+              <label>Upload Product Images</label>
               <PhotoPicker
-                value={draft.img}
+                images={draft.images}
                 busy={photoBusy}
-                onChange={(img) => setDraft({ ...draft, img })}
-                onPickFile={(file) => pickProductPhoto(file, (img) => setDraft({ ...draft, img }))}
+                busyText={photoProgress}
+                onChangeImages={(images) => setDraft((prev) => ({ ...prev, images }))}
+                onPickFiles={(files) =>
+                  pickProductImages(files, (url) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      images: prev.images.includes(url) ? prev.images : [...prev.images, url],
+                    }))
+                  )
+                }
               />
             </div>
             <div className="form-group">
@@ -330,9 +371,9 @@ export default function Admin() {
               />
               Mark as test product in database
             </label>
-            {error && tab === 'catalogue' ? <p className="rks-err">{error}</p> : null}
+            {error && tab === 'catalogue' && !editProduct ? <p className="rks-err">{error}</p> : null}
             <button className="gold-luxury-btn btn-full" type="submit" disabled={busy || photoBusy}>
-              {photoBusy ? 'Saving photo…' : busy ? 'Publishing…' : 'Publish on website'}
+              {photoBusy ? (photoProgress || 'Saving photos…') : busy ? 'Publishing…' : 'Publish on website'}
             </button>
           </form>
           <div className="rks-panel">
@@ -344,8 +385,10 @@ export default function Admin() {
                   {p.sku ? <> · <span>SKU: {p.sku}</span></> : null}
                   {p.isTest ? <> · <span style={{ color: '#facc15' }}>[TEST]</span></> : null}
                   {' '}· {p.category} · {money(p.price)} · stock {p.stock}
+                  {' '}· {p.images?.length || 1} photo{(p.images?.length || 1) === 1 ? '' : 's'}
                   {' '}· <Link to={`/product/${encodeURIComponent(p.id)}`} className="text-btn">View</Link>
                   <div className="btn-row" style={{ marginTop: 6 }}>
+                    <button type="button" className="text-btn" onClick={() => openEditProduct(p)}>Edit</button>
                     <button type="button" className="text-btn" onClick={async () => {
                       const add = Number(window.prompt('Add stock quantity', '1') || 0);
                       if (!add) return;
@@ -363,18 +406,21 @@ export default function Admin() {
                     <FileUploadZone
                       className="text-btn ios-file-btn"
                       accept={PHOTO_ACCEPT}
+                      multiple
                       onFiles={async (files) => {
-                        const result = await store.saveProductPhoto(files[0]);
-                        if (!result.ok) {
-                          setError(result.error);
-                          return;
+                        const existing = Array.isArray(p.images) && p.images.length ? [...p.images] : (p.image_url ? [p.image_url] : []);
+                        const nextImages = [...existing];
+                        await pickProductImages(files, (url) => {
+                          if (!nextImages.includes(url)) nextImages.push(url);
+                        });
+                        if (nextImages.length > existing.length) {
+                          const up = await store.updateProduct(p.id, { images: nextImages, image_url: nextImages[0], img: nextImages[0] });
+                          setNotice(up.ok ? `Added photos for ${p.name}.` : '');
+                          setError(up.ok ? '' : up.error);
                         }
-                        const up = await store.updateProduct(p.id, { image_url: result.url, img: result.url });
-                        setNotice(up.ok ? (result.warning || `Photo updated for ${p.name}.`) : '');
-                        setError(up.ok ? '' : up.error);
                       }}
                     >
-                      Photo
+                      + Photos
                     </FileUploadZone>
                     <button
                       type="button"
@@ -567,6 +613,135 @@ export default function Admin() {
             <li><strong>Reviews</strong> — customer looks shared on the website.</li>
             <li><strong>Settings</strong> — admin password, WhatsApp number, addresses and social links.</li>
           </ul>
+        </div>
+      )}
+
+      {editProduct && (
+        <div className="modal-overlay active" onClick={() => setEditProduct(null)}>
+          <form
+            className="modal-card modal-lg luxury-form"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              setError('');
+              const chosenCategory = editProduct.category === '__custom__'
+                ? (editProduct.customCategory.trim() || 'Test Products')
+                : editProduct.category;
+              const imgs = editProduct.images.filter(Boolean);
+              const result = await store.updateProduct(editProduct.id, {
+                name: editProduct.name.trim(),
+                sku: editProduct.sku.trim(),
+                category: chosenCategory,
+                price: Number(editProduct.price || 0),
+                stock: Number(editProduct.stock || 0),
+                badge: editProduct.badge,
+                fabric: editProduct.fabric,
+                description: editProduct.desc,
+                desc: editProduct.desc,
+                images: imgs,
+                image_url: imgs[0] || BRAND.logo,
+                img: imgs[0] || BRAND.logo,
+                isTest: Boolean(editProduct.isTest),
+              });
+              setBusy(false);
+              if (!result.ok) {
+                setError(result.error || 'Could not save changes.');
+                return;
+              }
+              setNotice(`Saved changes for ${editProduct.name}.`);
+              setEditProduct(null);
+            }}
+          >
+            <button type="button" className="modal-close-icon" onClick={() => setEditProduct(null)} aria-label="Close edit dialog">✕</button>
+            <p className="rks-kicker">Edit Product</p>
+            <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--gold-400)', marginBottom: 14 }}>
+              {editProduct.name || 'Edit piece'}
+            </h2>
+            <div className="form-group">
+              <label>Name</label>
+              <input value={editProduct.name} onChange={(e) => setEditProduct({ ...editProduct, name: e.target.value })} required />
+            </div>
+            <div className="form-row-2">
+              <div className="form-group">
+                <label>SKU (optional)</label>
+                <input value={editProduct.sku} onChange={(e) => setEditProduct({ ...editProduct, sku: e.target.value })} />
+              </div>
+              <div className="form-group">
+                <label>Category</label>
+                <select value={editProduct.category} onChange={(e) => setEditProduct({ ...editProduct, category: e.target.value })}>
+                  {CATEGORIES.map((c) => <option key={c.slug} value={c.slug}>{c.title}</option>)}
+                  <option value="Test Products">Test Products</option>
+                  <option value="__custom__">Custom category…</option>
+                </select>
+              </div>
+            </div>
+            {editProduct.category === '__custom__' && (
+              <div className="form-group">
+                <label>Custom category name</label>
+                <input value={editProduct.customCategory} onChange={(e) => setEditProduct({ ...editProduct, customCategory: e.target.value })} required />
+              </div>
+            )}
+            <div className="form-row-2">
+              <div className="form-group">
+                <label>Price ₹</label>
+                <input value={editProduct.price} onChange={(e) => setEditProduct({ ...editProduct, price: e.target.value })} inputMode="decimal" required />
+              </div>
+              <div className="form-group">
+                <label>Stock</label>
+                <input value={editProduct.stock} onChange={(e) => setEditProduct({ ...editProduct, stock: e.target.value })} inputMode="numeric" />
+              </div>
+            </div>
+            <div className="form-row-2">
+              <div className="form-group">
+                <label>Badge</label>
+                <input value={editProduct.badge} onChange={(e) => setEditProduct({ ...editProduct, badge: e.target.value })} />
+              </div>
+              <div className="form-group">
+                <label>Fabric</label>
+                <input value={editProduct.fabric} onChange={(e) => setEditProduct({ ...editProduct, fabric: e.target.value })} />
+              </div>
+            </div>
+            <div className="form-group">
+              <label>Upload Product Images</label>
+              <PhotoPicker
+                images={editProduct.images}
+                busy={photoBusy}
+                busyText={photoProgress}
+                onChangeImages={(images) => setEditProduct((prev) => ({ ...prev, images }))}
+                onPickFiles={(files) =>
+                  pickProductImages(files, (url) =>
+                    setEditProduct((prev) => ({
+                      ...prev,
+                      images: prev.images.includes(url) ? prev.images : [...prev.images, url],
+                    }))
+                  )
+                }
+              />
+            </div>
+            <div className="form-group">
+              <label>Description</label>
+              <textarea value={editProduct.desc} onChange={(e) => setEditProduct({ ...editProduct, desc: e.target.value })} rows={3} />
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, fontSize: 13, color: 'var(--cream-200)' }}>
+              <input
+                type="checkbox"
+                checked={editProduct.isTest}
+                onChange={(e) => setEditProduct({ ...editProduct, isTest: e.target.checked })}
+                style={{ width: 'auto' }}
+              />
+              Mark as test product in database
+            </label>
+            {error ? <p className="rks-err">{error}</p> : null}
+            <div className="btn-row">
+              <button className="gold-luxury-btn" type="submit" disabled={busy || photoBusy}>
+                {photoBusy ? (photoProgress || 'Saving photos…') : busy ? 'Saving…' : 'Save changes'}
+              </button>
+              <button type="button" className="outline-gold-btn" onClick={() => setEditProduct(null)} disabled={busy || photoBusy}>
+                Cancel
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

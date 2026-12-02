@@ -18,10 +18,45 @@ export function extractAdminPassword(req, body = {}) {
   return String(body?.password ?? headerPw ?? bearer ?? req?.query?.password ?? '');
 }
 
+function parseRawImages(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function normalizeImageList(product = {}) {
+  const candidates = [
+    ...parseRawImages(product.images),
+    product.image_url,
+    product.img,
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const item of candidates) {
+    const clean = String(item || '').trim();
+    if (!clean || clean.startsWith('data:') || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
 export function publicProduct(product = {}) {
-  const image = String(product.image_url || product.img || '').startsWith('data:')
-    ? ''
-    : String(product.image_url || product.img || '');
+  const hasExplicitImages = Array.isArray(product.images) && product.images.length > 0;
+  const primaryCandidate = String(product.image_url || product.img || '').trim();
+  let images = normalizeImageList(product);
+  // If caller did not pass explicit images[], keep primaryCandidate first if present.
+  if (!hasExplicitImages && primaryCandidate && !primaryCandidate.startsWith('data:')) {
+    images = [primaryCandidate, ...images.filter((u) => u !== primaryCandidate)];
+  }
+  const primary = images[0] || (primaryCandidate.startsWith('data:') ? '' : primaryCandidate);
   const price = product.price == null || product.price === '' ? 0 : Number(product.price);
   const stock = product.stock == null || product.stock === '' ? 1 : Number(product.stock);
   return {
@@ -34,8 +69,9 @@ export function publicProduct(product = {}) {
     badge: String(product.badge || ''),
     fabric: String(product.fabric || ''),
     description: String(product.description || product.desc || ''),
-    image_url: image,
-    img: image,
+    image_url: primary,
+    img: primary,
+    images,
     available: String(product.available || 'YES').toUpperCase() === 'NO' ? 'NO' : 'YES',
     isTest: Boolean(product.isTest),
     updatedAt: String(product.updatedAt || new Date().toISOString()),
@@ -228,25 +264,35 @@ function isStoreUploadedPhotoUrl(url) {
   }
 }
 
-export async function cleanupUnusedBlobImage(imageUrl, remainingProducts = []) {
-  if (!isStoreUploadedPhotoUrl(imageUrl)) return false;
-  const usedByProduct = (remainingProducts || []).some(
-    (p) => p.image_url === imageUrl || p.img === imageUrl
-  );
-  if (usedByProduct) return false;
+export async function cleanupUnusedBlobImages(imageUrls = [], remainingProducts = []) {
+  const candidates = [...new Set((Array.isArray(imageUrls) ? imageUrls : [imageUrls]).filter(isStoreUploadedPhotoUrl))];
+  if (!candidates.length) return 0;
+
+  const activeUrls = new Set();
+  for (const p of remainingProducts || []) {
+    for (const u of normalizeImageList(p)) activeUrls.add(u);
+  }
 
   const { orders } = await readOrders();
-  const usedByOrder = (orders || []).some((order) =>
-    (order.items || []).some((item) => item.image_url === imageUrl || item.img === imageUrl)
-  );
-  if (usedByOrder) return false;
-
-  try {
-    await del(imageUrl);
-    return true;
-  } catch {
-    return false;
+  for (const order of orders || []) {
+    for (const item of order.items || []) {
+      for (const u of normalizeImageList(item)) activeUrls.add(u);
+    }
   }
+
+  const toDelete = candidates.filter((url) => !activeUrls.has(url));
+  if (!toDelete.length) return 0;
+  try {
+    await del(toDelete);
+    return toDelete.length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function cleanupUnusedBlobImage(imageUrl, remainingProducts = []) {
+  const deletedCount = await cleanupUnusedBlobImages([imageUrl], remainingProducts);
+  return deletedCount > 0;
 }
 
 export function json(res, status, body) {

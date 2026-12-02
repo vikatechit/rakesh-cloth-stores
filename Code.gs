@@ -174,6 +174,15 @@ function json(o) {
 }
 
 function productFromRow(r) {
+  var primary = String(r[7] || '');
+  var imgs = [];
+  if (r[10]) {
+    try {
+      var parsed = JSON.parse(String(r[10]));
+      if (Array.isArray(parsed)) imgs = parsed;
+    } catch (e) {}
+  }
+  if (!imgs.length && primary) imgs = [primary];
   return {
     id: String(r[0] || ''),
     name: String(r[1] || ''),
@@ -183,8 +192,9 @@ function productFromRow(r) {
     stock: r[4] === '' || r[4] == null ? 1 : Number(r[4]),
     badge: String(r[5] || ''),
     fabric: String(r[6] || ''),
-    img: String(r[7] || ''),
-    image_url: String(r[7] || ''),
+    img: primary || imgs[0] || '',
+    image_url: primary || imgs[0] || '',
+    images: imgs,
     desc: String(r[8] || ''),
     description: String(r[8] || ''),
     available: String(r[9] || 'YES')
@@ -337,6 +347,7 @@ function doPost(e) {
 
     if (action === 'addproduct') {
       if (!passwordOk(payload.password)) return json({ ok: false, error: 'Unauthorized' });
+      var addImgs = Array.isArray(payload.images) ? payload.images : (payload.image_url || payload.img ? [payload.image_url || payload.img] : []);
       ss.getSheetByName('Products').appendRow([
         payload.id || ('RKS-' + Date.now()),
         payload.name || '',
@@ -345,9 +356,10 @@ function doPost(e) {
         payload.stock == null ? 1 : payload.stock,
         payload.badge || '',
         payload.fabric || '',
-        payload.image_url || payload.img || '',
+        payload.image_url || payload.img || addImgs[0] || '',
         payload.description || payload.desc || '',
-        payload.available || 'YES'
+        payload.available || 'YES',
+        JSON.stringify(addImgs)
       ]);
       return json({ ok: true });
     }
@@ -367,6 +379,7 @@ function doPost(e) {
           if (payload.image_url != null || payload.img != null) products.getRange(u + 1, 8).setValue(payload.image_url || payload.img);
           if (payload.description != null || payload.desc != null) products.getRange(u + 1, 9).setValue(payload.description || payload.desc);
           if (payload.available != null) products.getRange(u + 1, 10).setValue(payload.available);
+          if (Array.isArray(payload.images)) products.getRange(u + 1, 11).setValue(JSON.stringify(payload.images));
           return json({ ok: true });
         }
       }

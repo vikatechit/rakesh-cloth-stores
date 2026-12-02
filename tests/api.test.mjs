@@ -235,4 +235,110 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.equal(delRes.result.body.imageCleanedUp, false);
     assert.equal(blobs.has('photos/shared.jpg'), true);
   });
+
+  it('supports multiple product images, preserves order, removes single image safely, and remains backward-compatible with single-image products', async () => {
+    blobs.clear();
+    const imgs = [1, 2, 3, 4, 5].map((n) => {
+      const path = `photos/saree-${n}.jpg`;
+      blobs.set(path, { body: `img${n}`, etag: `"e${n}"` });
+      return `https://test.public.blob.vercel-storage.com/${path}`;
+    });
+
+    // 1. Legacy single-image product without images[] still normalizes images: [image_url]
+    const singleRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: {
+          password: '1234',
+          action: 'upsert',
+          product: {
+            id: 'RKS-SINGLE-1',
+            name: 'Legacy Single Image Saree',
+            category: 'sarees',
+            price: 1999,
+            stock: 3,
+            image_url: imgs[0],
+          },
+        },
+      },
+      singleRes
+    );
+    assert.equal(singleRes.result.statusCode, 200);
+    assert.deepEqual(singleRes.result.body.product.images, [imgs[0]]);
+
+    // 2. Create 5-image product
+    const createRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: {
+          password: '1234',
+          action: 'upsert',
+          product: {
+            id: 'RKS-MULTI-1',
+            name: 'Five View Banarasi Saree',
+            category: 'sarees',
+            price: 4999,
+            stock: 4,
+            images: imgs,
+            image_url: imgs[0],
+          },
+        },
+      },
+      createRes
+    );
+    assert.equal(createRes.result.statusCode, 200);
+    assert.deepEqual(createRes.result.body.product.images, imgs);
+    assert.equal(createRes.result.body.product.image_url, imgs[0]);
+
+    // 3. Reorder images (make #3 primary) and remove #5
+    const reordered = [imgs[2], imgs[1], imgs[0], imgs[3]];
+    const editRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: {
+          password: '1234',
+          action: 'upsert',
+          product: {
+            id: 'RKS-MULTI-1',
+            name: 'Five View Banarasi Saree',
+            category: 'sarees',
+            price: 4999,
+            stock: 4,
+            images: reordered,
+            image_url: reordered[0],
+          },
+        },
+      },
+      editRes
+    );
+    assert.equal(editRes.result.statusCode, 200);
+    assert.deepEqual(editRes.result.body.product.images, reordered);
+    assert.equal(editRes.result.body.product.image_url, imgs[2]);
+    // Removed image #5 was unused and cleaned up, while #1 (still used by RKS-SINGLE-1) & #2-#4 stay intact
+    assert.equal(blobs.has('photos/saree-5.jpg'), false);
+    assert.equal(blobs.has('photos/saree-1.jpg'), true);
+    assert.equal(blobs.has('photos/saree-3.jpg'), true);
+
+    // 4. Delete RKS-MULTI-1 -> #2, #3, #4 cleaned up, #1 preserved for RKS-SINGLE-1
+    const delMulti = mockRes();
+    await catalogHandler(
+      { method: 'DELETE', query: { id: 'RKS-MULTI-1' }, headers: { 'x-admin-password': '1234' }, body: {} },
+      delMulti
+    );
+    assert.equal(delMulti.result.statusCode, 200);
+    assert.equal(delMulti.result.body.cleanedImagesCount, 3);
+    assert.equal(blobs.has('photos/saree-1.jpg'), true);
+    assert.equal(blobs.has('photos/saree-2.jpg'), false);
+    assert.equal(blobs.has('photos/saree-3.jpg'), false);
+    assert.equal(blobs.has('photos/saree-4.jpg'), false);
+  });
 });

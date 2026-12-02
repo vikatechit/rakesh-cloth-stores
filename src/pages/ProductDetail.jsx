@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Seo from '../components/Seo';
+import ProductImageSlider from '../components/ProductImageSlider';
 import { useStore } from '../context/Store';
 import { fetchLiveProduct } from '../lib/live';
 import { money } from '../lib/format';
@@ -87,6 +88,7 @@ export default function ProductDetail() {
   }
 
   const outOfStock = Number(product.stock || 0) <= 0;
+  const gallery = product.images?.length ? product.images : (product.image_url || product.img ? [product.image_url || product.img] : []);
 
   return (
     <section className="section-container page-pad">
@@ -101,9 +103,7 @@ export default function ProductDetail() {
       </div>
       <div className="rks-panel">
         <div className="product-modal-body">
-          <div className="product-modal-gallery">
-            <img src={product.image_url || product.img} alt={product.name} referrerPolicy="no-referrer" />
-          </div>
+          <ProductImageSlider images={gallery} alt={product.name} resetKey={product.id} />
           <div className="product-modal-info">
             <span className="product-category-tag">{product.category}</span>
             <h2>{product.name}</h2>

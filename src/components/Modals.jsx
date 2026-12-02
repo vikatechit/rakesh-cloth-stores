@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { orderStatusMeta } from '../lib/format';
 import { useStore } from '../context/Store';
 import FileUploadZone from './FileUploadZone';
+import ProductImageSlider from './ProductImageSlider';
 
 function ModalOverlay({ active, onClose, children, cardClass = 'modal-md' }) {
   useEffect(() => {
@@ -68,18 +69,13 @@ export default function Modals() {
         <button className="modal-close-icon" onClick={() => closeModal('productDetailModal')}>✕</button>
         {product ? (
           <div className="product-modal-body">
-            <div className="product-modal-gallery">
-              <img src={gallery[galleryIndex] || product.image_url} alt={product.name} referrerPolicy="no-referrer" />
-              {gallery.length > 1 ? (
-                <div className="rks-thumbs">
-                  {gallery.map((src, i) => (
-                    <button key={src + i} className={i === galleryIndex ? 'active' : ''} onClick={() => setGalleryIndex(i)}>
-                      <img src={src} alt="" />
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <ProductImageSlider
+              images={gallery}
+              alt={product.name}
+              resetKey={product.id}
+              index={galleryIndex}
+              onIndexChange={setGalleryIndex}
+            />
             <div className="product-modal-info">
               <span className="product-category-tag">{product.category}</span>
               <h2>{product.name}</h2>
