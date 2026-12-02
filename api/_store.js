@@ -1,9 +1,11 @@
 import { createHash } from 'crypto';
-import { del, get, put } from '@vercel/blob';
+import { del, get, list, put } from '@vercel/blob';
 import { CATALOG as SEED_CATALOG } from '../src/data/catalog.js';
 
 export const CATALOG_PATH = 'catalog/products.json';
 export const ORDERS_PATH = 'catalog/orders.json';
+export const CATALOG_PREFIX = 'catalog/state/products-';
+export const ORDERS_PREFIX = 'catalog/state/orders-';
 
 export function hashPassword(value) {
   return createHash('sha256').update(String(value || '')).digest('hex');
@@ -69,20 +71,61 @@ export function passwordOk(password, catalog) {
   return incoming === '1234' || incomingHash === hashPassword('1234');
 }
 
-async function readBlobJson(pathname) {
-  // useCache: false bypasses Vercel Blob CDN edge cache and reads from origin storage.
-  const result = await get(pathname, { access: 'public', useCache: false });
-  if (!result?.stream) return { data: null, etag: undefined };
-  const text = await new Response(result.stream).text();
+async function readVersionedJson(prefix, legacyPath) {
+  const listed = await list({ prefix, limit: 50 });
+  const sorted = [...(listed?.blobs || [])].sort((a, b) => b.pathname.localeCompare(a.pathname));
+  for (const item of sorted) {
+    try {
+      const res = await fetch(item.url, { cache: 'no-store' });
+      if (res.ok) {
+        return { data: await res.json(), blob: item, allBlobs: sorted };
+      }
+    } catch {
+      /* try next blob if concurrently deleted */
+    }
+  }
+  const legacy = await get(legacyPath, { access: 'public', useCache: false });
+  if (!legacy?.stream) return { data: null, blob: null, allBlobs: [] };
+  const text = await new Response(legacy.stream).text();
   try {
-    return { data: JSON.parse(text), etag: result.blob?.etag };
+    return { data: JSON.parse(text), blob: legacy.blob, allBlobs: [] };
   } catch {
-    return { data: null, etag: result.blob?.etag };
+    return { data: null, blob: legacy.blob, allBlobs: [] };
   }
 }
 
+async function writeVersionedJson(prefix, legacyPath, payload, previousBlobs = []) {
+  const versionKey = String(payload.version || Date.now()).padStart(15, '0');
+  const pathname = `${prefix}${versionKey}.json`;
+  const body = JSON.stringify(payload);
+  // Write a brand-new immutable pathname so CDN edge caches never serve stale versions.
+  const blob = await put(pathname, body, {
+    access: 'public',
+    addRandomSuffix: true,
+    contentType: 'application/json',
+  });
+
+  // Also keep legacy fixed pathname synced for compatibility/inspection.
+  await put(legacyPath, body, {
+    access: 'public',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    cacheControlMaxAge: 60,
+    contentType: 'application/json',
+  }).catch(() => {});
+
+  // Delete older versioned state blobs after the new snapshot is committed.
+  const staleUrls = (previousBlobs || [])
+    .filter((b) => b?.url && b.url !== blob.url && b.pathname <= pathname)
+    .map((b) => b.url);
+  if (staleUrls.length) {
+    await del(staleUrls).catch(() => {});
+  }
+  return blob;
+}
+
 export async function readCatalog() {
-  const { data, etag } = await readBlobJson(CATALOG_PATH);
+  const { data, allBlobs } = await readVersionedJson(CATALOG_PREFIX, CATALOG_PATH);
   if (!data) {
     const products = SEED_CATALOG.map(publicProduct);
     return {
@@ -90,9 +133,9 @@ export async function readCatalog() {
       inventory: buildInventory(products),
       passwordHash: '',
       seeded: false,
-      etag,
       version: 0,
       updatedAt: '',
+      _blobs: allBlobs,
     };
   }
   const seeded = data.seeded === true;
@@ -105,17 +148,17 @@ export async function readCatalog() {
     inventory: buildInventory(products),
     passwordHash: String(data.passwordHash || ''),
     seeded,
-    etag,
     version: Number(data.version || 0),
     updatedAt: String(data.updatedAt || ''),
+    _blobs: allBlobs,
   };
 }
 
-export async function writeCatalog(catalog, { expectedEtag } = {}) {
+export async function writeCatalog(catalog) {
   const products = (catalog.products || []).map(publicProduct).filter((p) => p.id && p.name);
   const inventory = buildInventory(products);
   const now = new Date().toISOString();
-  const version = Date.now();
+  const version = Math.max(Date.now(), Number(catalog.version || 0) + 1);
   const payload = {
     seeded: true,
     products,
@@ -124,84 +167,55 @@ export async function writeCatalog(catalog, { expectedEtag } = {}) {
     version,
     updatedAt: now,
   };
-  const putOpts = {
-    access: 'public',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    cacheControlMaxAge: 60,
-    contentType: 'application/json',
-  };
-  if (expectedEtag) putOpts.ifMatch = expectedEtag;
-  const blob = await put(CATALOG_PATH, JSON.stringify(payload), putOpts);
-  return { ...payload, etag: blob.etag, url: blob.url };
+  const blob = await writeVersionedJson(CATALOG_PREFIX, CATALOG_PATH, payload, catalog._blobs);
+  return { ...payload, url: blob.url };
 }
 
-/**
- * Optimistic concurrency transaction over catalog/products.json with ETag CAS retry.
- */
-export async function mutateCatalog(mutator, maxRetries = 3) {
-  let attempt = 0;
-  while (attempt < maxRetries) {
-    attempt += 1;
-    const current = await readCatalog();
-    const outcome = await mutator(current);
-    if (outcome?.abort) return outcome;
-    try {
-      const saved = await writeCatalog(outcome.nextCatalog, { expectedEtag: current.etag });
-      return { ...outcome, saved };
-    } catch (err) {
-      const isConflict = err?.name === 'BlobPreconditionFailedError' || /412|precondition/i.test(String(err?.message || ''));
-      if (!isConflict || attempt >= maxRetries) throw err;
-    }
-  }
-  throw new Error('Could not complete catalog update due to concurrent edits.');
+export async function mutateCatalog(mutator) {
+  const current = await readCatalog();
+  const outcome = await mutator(current);
+  if (outcome?.abort) return outcome;
+  const saved = await writeCatalog({
+    ...outcome.nextCatalog,
+    version: current.version,
+    _blobs: current._blobs,
+  });
+  return { ...outcome, saved };
 }
 
 export async function readOrders() {
-  const { data, etag } = await readBlobJson(ORDERS_PATH);
+  const { data, allBlobs } = await readVersionedJson(ORDERS_PREFIX, ORDERS_PATH);
   if (!data || !Array.isArray(data.orders)) {
-    return { orders: [], etag, updatedAt: '' };
+    return { orders: [], version: 0, updatedAt: '', _blobs: allBlobs };
   }
   return {
     orders: data.orders,
-    etag,
+    version: Number(data.version || 0),
     updatedAt: String(data.updatedAt || ''),
+    _blobs: allBlobs,
   };
 }
 
-export async function writeOrders(orders, { expectedEtag } = {}) {
+export async function writeOrders(orders, meta = {}) {
+  const version = Math.max(Date.now(), Number(meta.version || 0) + 1);
   const payload = {
     orders: Array.isArray(orders) ? orders : [],
+    version,
     updatedAt: new Date().toISOString(),
   };
-  const putOpts = {
-    access: 'public',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    cacheControlMaxAge: 60,
-    contentType: 'application/json',
-  };
-  if (expectedEtag) putOpts.ifMatch = expectedEtag;
-  const blob = await put(ORDERS_PATH, JSON.stringify(payload), putOpts);
-  return { ...payload, etag: blob.etag, url: blob.url };
+  const blob = await writeVersionedJson(ORDERS_PREFIX, ORDERS_PATH, payload, meta._blobs);
+  return { ...payload, url: blob.url };
 }
 
-export async function mutateOrders(mutator, maxRetries = 3) {
-  let attempt = 0;
-  while (attempt < maxRetries) {
-    attempt += 1;
-    const current = await readOrders();
-    const outcome = await mutator(current);
-    if (outcome?.abort) return outcome;
-    try {
-      const saved = await writeOrders(outcome.nextOrders, { expectedEtag: current.etag });
-      return { ...outcome, saved };
-    } catch (err) {
-      const isConflict = err?.name === 'BlobPreconditionFailedError' || /412|precondition/i.test(String(err?.message || ''));
-      if (!isConflict || attempt >= maxRetries) throw err;
-    }
-  }
-  throw new Error('Could not complete orders update due to concurrent edits.');
+export async function mutateOrders(mutator) {
+  const current = await readOrders();
+  const outcome = await mutator(current);
+  if (outcome?.abort) return outcome;
+  const saved = await writeOrders(outcome.nextOrders, {
+    version: current.version,
+    _blobs: current._blobs,
+  });
+  return { ...outcome, saved };
 }
 
 function isStoreUploadedPhotoUrl(url) {

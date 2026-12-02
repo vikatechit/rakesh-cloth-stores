@@ -2,9 +2,35 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 const blobs = new Map();
+const originalFetch = globalThis.fetch;
+
+globalThis.fetch = async (url, opts) => {
+  const s = String(url);
+  if (s.startsWith('https://test.public.blob.vercel-storage.com/')) {
+    const pathname = s.replace('https://test.public.blob.vercel-storage.com/', '');
+    const entry = blobs.get(pathname);
+    if (!entry) return new Response('Not found', { status: 404 });
+    return new Response(entry.body, { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  return originalFetch(url, opts);
+};
 
 mock.module('@vercel/blob', {
   exports: {
+    async list({ prefix = '' } = {}) {
+      const matched = [];
+      for (const [pathname, entry] of blobs.entries()) {
+        if (pathname.startsWith(prefix)) {
+          matched.push({
+            pathname,
+            url: `https://test.public.blob.vercel-storage.com/${pathname}`,
+            etag: entry.etag,
+            size: entry.body.length,
+          });
+        }
+      }
+      return { blobs: matched };
+    },
     async get(pathname) {
       const entry = blobs.get(pathname);
       if (!entry) return null;
@@ -15,23 +41,24 @@ mock.module('@vercel/blob', {
       };
     },
     async put(pathname, body, opts = {}) {
-      const existing = blobs.get(pathname);
-      if (opts.ifMatch && existing && existing.etag !== opts.ifMatch) {
-        const err = new Error('Precondition failed');
-        err.name = 'BlobPreconditionFailedError';
-        throw err;
-      }
+      const finalPath = opts.addRandomSuffix
+        ? pathname.replace(/(\.[^.]+)?$/, `-${Math.random().toString(36).slice(2, 8)}$1`)
+        : pathname;
       const etag = `"etag-${Date.now()}-${Math.random()}"`;
       const text = typeof body === 'string' ? body : Buffer.from(body).toString('utf8');
-      blobs.set(pathname, { body: text, etag });
+      blobs.set(finalPath, { body: text, etag });
       return {
-        url: `https://test.public.blob.vercel-storage.com/${pathname}`,
+        pathname: finalPath,
+        url: `https://test.public.blob.vercel-storage.com/${finalPath}`,
         etag,
       };
     },
     async del(urlOrPath) {
-      const pathname = String(urlOrPath).replace(/^https?:\/\/[^/]+\//, '');
-      blobs.delete(pathname);
+      const items = Array.isArray(urlOrPath) ? urlOrPath : [urlOrPath];
+      for (const item of items) {
+        const pathname = String(item).replace(/^https?:\/\/[^/]+\//, '');
+        blobs.delete(pathname);
+      }
     },
   },
 });
@@ -56,7 +83,6 @@ describe('Catalog & Permanent Deletion API', () => {
   it('seeds initial products, rejects unauthenticated delete, creates & permanently deletes test product while preserving historical orders', async () => {
     blobs.clear();
 
-    // 1. Initial GET returns seeded catalog with no-store headers
     const getRes = mockRes();
     await catalogHandler({ method: 'GET', query: {}, headers: {} }, getRes);
     assert.equal(getRes.result.statusCode, 200);
@@ -64,7 +90,6 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.ok(getRes.result.body.products.length >= 12);
     assert.match(getRes.result.headers['cache-control'], /no-store/);
 
-    // 2. Unauthorized delete returns 401
     const unauthRes = mockRes();
     await catalogHandler(
       { method: 'DELETE', query: { id: 'RKS-001' }, headers: { 'x-admin-password': 'wrong' }, body: {} },
@@ -72,7 +97,6 @@ describe('Catalog & Permanent Deletion API', () => {
     );
     assert.equal(unauthRes.result.statusCode, 401);
 
-    // 3. Create temporary test product + photo blob
     blobs.set('photos/delete-test-photo.jpg', { body: 'fakejpg', etag: '"p1"' });
     const createRes = mockRes();
     await catalogHandler(
@@ -102,13 +126,11 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.equal(createRes.result.body.ok, true);
     assert.equal(createRes.result.body.product.sku, 'DELETE-TEST-001');
 
-    // 4. Single-product lookup returns 200 with stock 5
     const lookupRes = mockRes();
     await productByIdHandler({ method: 'GET', query: { id: 'RKS-TEST-999' }, headers: {} }, lookupRes);
     assert.equal(lookupRes.result.statusCode, 200);
     assert.equal(lookupRes.result.body.product.stock, 5);
 
-    // 5. Place a historical order for a real product (RKS-001) BEFORE/AFTER deletion
     const orderRes = mockRes();
     await ordersHandler(
       {
@@ -126,7 +148,6 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.equal(orderRes.result.statusCode, 201);
     assert.equal(orderRes.result.body.order.items[0].name, 'Royal Wine Silk Saree');
 
-    // 6. Permanently delete test product via DELETE endpoint
     const delRes = mockRes();
     await catalogHandler(
       { method: 'DELETE', query: { id: 'RKS-TEST-999' }, headers: { 'x-admin-password': '1234' }, body: {} },
@@ -137,7 +158,6 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.equal(delRes.result.body.imageCleanedUp, true);
     assert.equal(blobs.has('photos/delete-test-photo.jpg'), false);
 
-    // 7. Verify deleted product is gone from catalog, inventory, and /api/products/:id returns 404
     const stored = JSON.parse(blobs.get('catalog/products.json').body);
     assert.equal(stored.products.some((p) => p.id === 'RKS-TEST-999'), false);
     assert.equal(Boolean(stored.inventory['RKS-TEST-999']), false);
@@ -146,7 +166,6 @@ describe('Catalog & Permanent Deletion API', () => {
     await productByIdHandler({ method: 'GET', query: { id: 'RKS-TEST-999' }, headers: {} }, afterLookupRes);
     assert.equal(afterLookupRes.result.statusCode, 404);
 
-    // 8. Deleted product cannot be purchased
     const buyDeletedRes = mockRes();
     await ordersHandler(
       {
@@ -162,7 +181,6 @@ describe('Catalog & Permanent Deletion API', () => {
     );
     assert.equal(buyDeletedRes.result.statusCode, 409);
 
-    // 9. Deleting again returns 404 (not found)
     const delAgainRes = mockRes();
     await catalogHandler(
       { method: 'DELETE', query: { id: 'RKS-TEST-999' }, headers: { 'x-admin-password': '1234' }, body: {} },
@@ -170,7 +188,6 @@ describe('Catalog & Permanent Deletion API', () => {
     );
     assert.equal(delAgainRes.result.statusCode, 404);
 
-    // 10. Historical order remains completely intact
     const ordersListRes = mockRes();
     await ordersHandler({ method: 'GET', query: {}, headers: { 'x-admin-password': '1234' } }, ordersListRes);
     assert.equal(ordersListRes.result.statusCode, 200);
