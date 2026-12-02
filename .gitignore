@@ -6,3 +6,4 @@ dist
 rakesh-hostinger.zip
 
 .vercel
+.env*

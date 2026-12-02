@@ -27,7 +27,14 @@ export default function Checkout() {
       return setError('Name, mobile, address and city are required.');
     }
     setBusy(true);
-    const order = await store.handleCheckoutSubmit(form);
+    setError('');
+    let order;
+    try {
+      order = await store.handleCheckoutSubmit(form);
+    } catch (err) {
+      setBusy(false);
+      return setError(err?.message || 'Could not place order. One or more items may no longer be available.');
+    }
     setBusy(false);
     if (!order) return;
     const itemsText = (order.items || []).map((i) => `• ${i.name} × ${i.qty}`).join('\n');

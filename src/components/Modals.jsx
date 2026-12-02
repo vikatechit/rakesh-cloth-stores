@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { orderStatusMeta } from '../lib/format';
 import { useStore } from '../context/Store';
 import FileUploadZone from './FileUploadZone';
@@ -96,6 +97,14 @@ export default function Modals() {
                 <button className="gold-luxury-btn btn-full" onClick={() => addToCartDirect(product.id)} disabled={product.stock <= 0}>
                   {product.stock <= 0 ? 'SOLD OUT' : 'ADD TO BAG +'}
                 </button>
+                <Link
+                  to={`/product/${encodeURIComponent(product.id)}`}
+                  className="outline-gold-btn btn-full"
+                  style={{ textAlign: 'center', textDecoration: 'none' }}
+                  onClick={() => closeModal('productDetailModal')}
+                >
+                  OPEN PRODUCT PAGE
+                </Link>
                 <button
                   className="outline-gold-btn btn-full"
                   onClick={() => openWhatsAppInquiry(`Hello Rakesh Cloth Stores, I would like to inquire about ${product.name} (₹${product.price}).`)}

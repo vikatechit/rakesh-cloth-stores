@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import Seo from '../components/Seo';
 import { BRAND, CATEGORIES, cleanUrl } from '../data/brand';
 import { useStore } from '../context/Store';
@@ -10,7 +11,7 @@ import { PHOTO_ACCEPT } from '../lib/image';
 
 const STATUSES = ['New', 'Confirmed', 'Packed', 'Out for delivery', 'Delivered', 'Cancelled'];
 const EMPTY_ADDRESS = { id: '', label: '', line1: '', line2: '', city: '', state: '', pin: '' };
-const EMPTY_PRODUCT = { name: '', category: 'sarees', price: '', stock: '1', badge: 'NEW', fabric: '', img: '', desc: '' };
+const EMPTY_PRODUCT = { name: '', sku: '', category: 'sarees', customCategory: '', price: '', stock: '1', badge: 'NEW', fabric: '', img: '', desc: '', isTest: false };
 
 function PasswordField({ label, value, onChange, autoComplete }) {
   const [show, setShow] = useState(false);
@@ -44,6 +45,7 @@ export default function Admin() {
   const [catForm, setCatForm] = useState({ title: '', cta: 'SHOP →', image_url: '' });
   const [busy, setBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState('');
 
   const pickProductPhoto = async (file, onUrl) => {
     if (!file) return;
@@ -78,7 +80,7 @@ export default function Admin() {
     let cancel = false;
     store.syncOrders().then((result) => {
       if (cancel || !result.ok) return;
-      setNotice(`Loaded ${result.count} orders from the Google Sheet.`);
+      setNotice(`Loaded ${result.count} orders.`);
     }).catch(() => {});
     return () => { cancel = true; };
   }, [store.authed]);
@@ -186,8 +188,9 @@ export default function Admin() {
           </div>
           <button type="button" className="gold-luxury-btn" onClick={async () => {
             const result = await store.syncOrders();
-            setNotice(result.ok ? `Synced ${result.count} orders from Google Sheet.` : result.error);
-          }}>Refresh from Google Sheet</button>
+            setNotice(result.ok ? `Synced ${result.count} orders.` : '');
+            setError(result.ok ? '' : result.error);
+          }}>Refresh Orders</button>
         </>
       )}
 
@@ -197,8 +200,9 @@ export default function Admin() {
             <button type="button" className="gold-luxury-btn" onClick={() => { setGate(true); setError(''); }}>Download Excel</button>
             <button type="button" className="outline-gold-btn" onClick={async () => {
               const result = await store.syncOrders();
-              setNotice(result.ok ? `Synced ${result.count} orders from Google Sheet.` : result.error);
-            }}>Sync sheet</button>
+              setNotice(result.ok ? `Synced ${result.count} orders.` : '');
+              setError(result.ok ? '' : result.error);
+            }}>Sync orders</button>
           </div>
           <div className="table-wrap">
             <table>
@@ -206,7 +210,7 @@ export default function Admin() {
                 <tr><th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr>
               </thead>
               <tbody>
-                {store.orders.length === 0 && <tr><td colSpan={5}>No orders yet. Orders placed on any phone appear here after the Google Sheet is connected.</td></tr>}
+                {store.orders.length === 0 && <tr><td colSpan={5}>No orders yet. Orders placed on any phone appear here.</td></tr>}
                 {store.orders.map((order) => (
                   <tr key={order.id}>
                     <td data-label="Order">{order.id}<br /><span className="muted">{order.date ? new Date(order.date).toLocaleString('en-IN') : ''}</span></td>
@@ -247,8 +251,15 @@ export default function Admin() {
         <div className="rks-split">
           <form className="luxury-form rks-panel" onSubmit={async (e) => {
             e.preventDefault();
-            const result = await store.addProduct(draft);
-            setNotice(result.ok ? `${draft.name} is now on the website. ${result.warning || ''}` : '');
+            setBusy(true);
+            setError('');
+            const chosenCategory = draft.category === '__custom__' ? (draft.customCategory.trim() || 'Test Products') : draft.category;
+            const result = await store.addProduct({
+              ...draft,
+              category: chosenCategory,
+            });
+            setBusy(false);
+            setNotice(result.ok ? `${draft.name} is now live on the website (ID: ${result.product?.id}). ${result.warning || ''}` : '');
             setError(result.ok ? '' : result.error);
             if (result.ok) setDraft(EMPTY_PRODUCT);
           }}>
@@ -257,12 +268,26 @@ export default function Admin() {
               <label>Name</label>
               <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required />
             </div>
-            <div className="form-group">
-              <label>Category</label>
-              <select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })}>
-                {CATEGORIES.map((c) => <option key={c.slug} value={c.slug}>{c.title}</option>)}
-              </select>
+            <div className="form-row-2">
+              <div className="form-group">
+                <label>SKU (optional)</label>
+                <input value={draft.sku} onChange={(e) => setDraft({ ...draft, sku: e.target.value })} placeholder="e.g. RKS-SKU-001" />
+              </div>
+              <div className="form-group">
+                <label>Category</label>
+                <select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })}>
+                  {CATEGORIES.map((c) => <option key={c.slug} value={c.slug}>{c.title}</option>)}
+                  <option value="Test Products">Test Products</option>
+                  <option value="__custom__">Custom category…</option>
+                </select>
+              </div>
             </div>
+            {draft.category === '__custom__' && (
+              <div className="form-group">
+                <label>Custom category name</label>
+                <input value={draft.customCategory} onChange={(e) => setDraft({ ...draft, customCategory: e.target.value })} placeholder="e.g. Test Products" required />
+              </div>
+            )}
             <div className="form-row-2">
               <div className="form-group">
                 <label>Price ₹</label>
@@ -296,29 +321,44 @@ export default function Admin() {
               <label>Description</label>
               <textarea value={draft.desc} onChange={(e) => setDraft({ ...draft, desc: e.target.value })} rows={3} />
             </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, fontSize: 13, color: 'var(--cream-200)' }}>
+              <input
+                type="checkbox"
+                checked={draft.isTest}
+                onChange={(e) => setDraft({ ...draft, isTest: e.target.checked })}
+                style={{ width: 'auto' }}
+              />
+              Mark as test product in database
+            </label>
             {error && tab === 'catalogue' ? <p className="rks-err">{error}</p> : null}
             <button className="gold-luxury-btn btn-full" type="submit" disabled={busy || photoBusy}>
-              {photoBusy ? 'Saving photo…' : 'Publish on website'}
+              {photoBusy ? 'Saving photo…' : busy ? 'Publishing…' : 'Publish on website'}
             </button>
           </form>
           <div className="rks-panel">
-            <h2>Live catalogue</h2>
+            <h2>Live catalogue ({store.allProducts.length})</h2>
             <ul className="plain">
               {store.allProducts.map((p) => (
-                <li key={p.id}>
-                  <strong>{p.name}</strong> · {p.category} · {money(p.price)} · stock {p.stock}
+                <li key={p.id} data-product-id={p.id} data-sku={p.sku || ''}>
+                  <strong>{p.name}</strong>
+                  {p.sku ? <> · <span>SKU: {p.sku}</span></> : null}
+                  {p.isTest ? <> · <span style={{ color: '#facc15' }}>[TEST]</span></> : null}
+                  {' '}· {p.category} · {money(p.price)} · stock {p.stock}
+                  {' '}· <Link to={`/product/${encodeURIComponent(p.id)}`} className="text-btn">View</Link>
                   <div className="btn-row" style={{ marginTop: 6 }}>
                     <button type="button" className="text-btn" onClick={async () => {
                       const add = Number(window.prompt('Add stock quantity', '1') || 0);
                       if (!add) return;
                       const result = await store.restockProduct(p.id, add);
-                      setNotice(result.ok ? `Stock updated for ${p.name}.` : result.error);
+                      setNotice(result.ok ? `Stock updated for ${p.name}.` : '');
+                      setError(result.ok ? '' : result.error);
                     }}>Restock</button>
                     <button type="button" className="text-btn" onClick={async () => {
                       const price = window.prompt('New price', String(p.price));
                       if (price == null) return;
                       const result = await store.updateProduct(p.id, { price: Number(price) });
-                      setNotice(result.ok ? `Price updated for ${p.name}.` : result.error);
+                      setNotice(result.ok ? `Price updated for ${p.name}.` : '');
+                      setError(result.ok ? '' : result.error);
                     }}>Price</button>
                     <FileUploadZone
                       className="text-btn ios-file-btn"
@@ -329,17 +369,34 @@ export default function Admin() {
                           setError(result.error);
                           return;
                         }
-                        await store.updateProduct(p.id, { image_url: result.url, img: result.url });
-                        setNotice(result.warning || `Photo updated for ${p.name}.`);
+                        const up = await store.updateProduct(p.id, { image_url: result.url, img: result.url });
+                        setNotice(up.ok ? (result.warning || `Photo updated for ${p.name}.`) : '');
+                        setError(up.ok ? '' : up.error);
                       }}
                     >
                       Photo
                     </FileUploadZone>
-                    <button type="button" className="text-btn" onClick={async () => {
-                      if (!window.confirm(`Hide ${p.name} from the website?`)) return;
-                      await store.deleteProduct(p.id);
-                      setNotice(`${p.name} hidden from the shop.`);
-                    }}>Hide</button>
+                    <button
+                      type="button"
+                      className="text-btn"
+                      style={{ color: '#fca5a5' }}
+                      disabled={deletingId === p.id}
+                      onClick={async () => {
+                        if (!window.confirm(`Permanently delete "${p.name}" from the database and customer website? Historical orders will remain preserved.`)) return;
+                        setDeletingId(p.id);
+                        setError('');
+                        setNotice('');
+                        const result = await store.deleteProduct(p.id);
+                        setDeletingId('');
+                        if (!result.ok) {
+                          setError(result.error || `Could not delete ${p.name}.`);
+                          return;
+                        }
+                        setNotice(`${p.name} permanently deleted from database and live website.`);
+                      }}
+                    >
+                      {deletingId === p.id ? 'Deleting…' : 'Delete'}
+                    </button>
                   </div>
                 </li>
               ))}

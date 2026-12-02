@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useStore } from '../context/Store';
 
 export default function Products() {
@@ -6,6 +7,8 @@ export default function Products() {
     filteredProducts,
     activeCategory,
     activePriceTier,
+    searchQuery,
+    setSearchQuery,
     priceTiers,
     filterStatusText,
     filterCategory,
@@ -25,10 +28,20 @@ export default function Products() {
       <div className="section-title-block">
         <h2 className="section-heading">CHOOSE YOUR PRICE</h2>
         <div className="section-decorative-divider">◆ ─── ❖ ─── ◆</div>
-        <p className="section-subheading">Tap a range — only those sarees and pieces appear. No product-name search needed.</p>
+        <p className="section-subheading">Tap a range — only those sarees and pieces appear. Or search by name or SKU.</p>
       </div>
 
       <div className="filter-controls-bar">
+        <div className="toolbar-row" style={{ justifyContent: 'center', marginBottom: 4 }}>
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search sarees, pattu, SKU, or fabric…"
+            aria-label="Search products"
+            style={{ width: '100%', maxWidth: 420 }}
+          />
+        </div>
         <div className="category-filter-pills">
           {categoryPills.map((pill) => (
             <button
@@ -63,7 +76,7 @@ export default function Products() {
       <div className="products-luxury-grid">
         {!filteredProducts.length ? (
           <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '60px 20px', color: 'var(--gold-400)' }}>
-            <p style={{ fontSize: 20, fontFamily: 'var(--font-display)' }}>No pieces in this price range yet.</p>
+            <p style={{ fontSize: 20, fontFamily: 'var(--font-display)' }}>No pieces match this filter.</p>
             <button className="outline-gold-btn" onClick={resetFilters} style={{ marginTop: 14 }}>
               View Full Catalogue
             </button>
@@ -92,8 +105,10 @@ export default function Products() {
                 </button>
                 <div className="product-details-body">
                   <span className="product-category-tag">{p.category}</span>
-                  <h3 className="product-title" onClick={() => openProductDetail(p.id)} style={{ cursor: 'pointer' }}>
-                    {p.name}
+                  <h3 className="product-title">
+                    <Link to={`/product/${encodeURIComponent(p.id)}`} style={{ color: 'inherit', textDecoration: 'none' }}>
+                      {p.name}
+                    </Link>
                   </h3>
                   <div className="product-price-tag">₹{Number(p.price).toLocaleString('en-IN')}</div>
                   <div className={`product-stock-tag ${stockClass}`}>{stockText}</div>

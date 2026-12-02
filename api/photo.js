@@ -1,5 +1,5 @@
 import { put } from '@vercel/blob';
-import { json, passwordOk, readCatalog } from './_store.js';
+import { extractAdminPassword, json, passwordOk, readCatalog } from './_store.js';
 
 export const config = {
   api: { bodyParser: { sizeLimit: '4mb' } },
@@ -12,7 +12,7 @@ export default async function handler(req, res) {
   try {
     const body = req.body || {};
     const catalog = await readCatalog();
-    if (!passwordOk(body.password, catalog)) {
+    if (!passwordOk(extractAdminPassword(req, body), catalog)) {
       return json(res, 401, { ok: false, error: 'Unauthorized' });
     }
 

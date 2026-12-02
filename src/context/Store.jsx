@@ -2,7 +2,19 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { CATALOG, HERO_SLIDES, REVIEWS } from '../data/catalog';
 import { BRAND, CATEGORIES, PRICE_TIERS, SHOP_ADDRESS, formatWhatsapp, waLink } from '../data/brand';
 import { checkPassword, fetchOrders, fetchProducts, fetchSettings, postAction, uploadImage } from '../lib/sheets';
-import { fetchLiveCatalog, hideLiveProduct, saveLivePassword, saveLiveProduct, uploadLivePhoto } from '../lib/live';
+import {
+  deleteLiveOrder,
+  deleteLiveProduct,
+  fetchLiveCatalog,
+  fetchLiveOrders,
+  loginLiveAdmin,
+  lookupLiveOrders,
+  placeLiveOrder,
+  saveLivePassword,
+  saveLiveProduct,
+  updateLiveOrderStatus,
+  uploadLivePhoto,
+} from '../lib/live';
 import { orderStamp } from '../lib/format';
 import { processPhoto } from '../lib/image';
 
@@ -11,8 +23,6 @@ const StoreContext = createContext(null);
 const K = {
   cart: 'rks_cart_v5',
   orders: 'rks_orders_v5',
-  custom: 'rks_custom_products_v5',
-  hidden: 'rks_hidden_v5',
   hash: 'rks_admin_hash_v5',
   script: 'rks_script_url_v5',
   reviews: 'rks_reviews_v5',
@@ -73,6 +83,7 @@ function normalizeProduct(p, local) {
   const stock = p.stock == null || p.stock === '' ? (local?.stock ?? 1) : Number(p.stock);
   return {
     id: p.id || local?.id || `RKS-${Date.now()}`,
+    sku: String(p.sku || local?.sku || '').trim(),
     name: p.name || local?.name || 'Boutique piece',
     category: categorySlug(p.category || p.cat || local?.category),
     price: p.price === '' || p.price == null || Number.isNaN(Number(p.price)) ? Number(local?.price || 0) : Number(p.price),
@@ -85,6 +96,7 @@ function normalizeProduct(p, local) {
     images: Array.isArray(p.images) && p.images.length ? p.images : [image],
     available: String(p.available || 'YES').toUpperCase() === 'NO' ? 'NO' : 'YES',
     active: String(p.available || 'YES').toUpperCase() === 'NO' ? 0 : 1,
+    isTest: Boolean(p.isTest ?? local?.isTest),
   };
 }
 
@@ -128,8 +140,6 @@ export function StoreProvider({ children }) {
     const saved = read(K.cart, []);
     return Array.isArray(saved) ? saved : [];
   });
-  const [custom, setCustom] = useState(() => read(K.custom, []));
-  const [hidden, setHidden] = useState(() => read(K.hidden, []));
   const [orders, setOrders] = useState(() => read(K.orders, []).map(normalizeOrder));
   const [localReviews, setLocalReviews] = useState(() => {
     const saved = read(K.reviews, []);
@@ -160,8 +170,11 @@ export function StoreProvider({ children }) {
   });
   const [sheetProducts, setSheetProducts] = useState(null);
   const [liveProducts, setLiveProducts] = useState([]);
+  const [liveLoaded, setLiveLoaded] = useState(false);
   const [sheetNote, setSheetNote] = useState('');
-  const [authed, setAuthed] = useState(() => sessionStorage.getItem('rks_admin_session_v5') === 'yes');
+  const [authed, setAuthed] = useState(
+    () => sessionStorage.getItem('rks_admin_session_v5') === 'yes' && Boolean(sessionStorage.getItem('rks_admin_pw'))
+  );
   const [cartOpen, setCartOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [modals, setModals] = useState({});
@@ -171,14 +184,16 @@ export function StoreProvider({ children }) {
   const [viewingOrder, setViewingOrder] = useState(null);
   const [activeCategory, setActiveCategory] = useState('all');
   const [activePriceTier, setActivePriceTier] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeReviewIndex, setActiveReviewIndex] = useState(0);
   const [toast, setToast] = useState('');
 
-  useEffect(() => { localStorage.setItem(K.cart, JSON.stringify(cart)); }, [cart]);
   useEffect(() => {
-    try { localStorage.setItem(K.custom, JSON.stringify(custom)); } catch { /* photo quota */ }
-  }, [custom]);
-  useEffect(() => { localStorage.setItem(K.hidden, JSON.stringify(hidden)); }, [hidden]);
+    localStorage.removeItem('rks_custom_products_v5');
+    localStorage.removeItem('rks_hidden_v5');
+  }, []);
+
+  useEffect(() => { localStorage.setItem(K.cart, JSON.stringify(cart)); }, [cart]);
   useEffect(() => { localStorage.setItem(K.orders, JSON.stringify(orders)); }, [orders]);
   useEffect(() => { localStorage.setItem(K.reviews, JSON.stringify(localReviews)); }, [localReviews]);
   useEffect(() => { localStorage.setItem(K.hero, JSON.stringify(heroSlides)); }, [heroSlides]);
@@ -192,11 +207,11 @@ export function StoreProvider({ children }) {
   const openCart = useCallback(() => setCartOpen(true), []);
   const closeCart = useCallback(() => setCartOpen(false), []);
 
-  const showToast = (msg) => {
+  const showToast = useCallback((msg) => {
     setToast(msg);
     window.clearTimeout(showToast._t);
     showToast._t = window.setTimeout(() => setToast(''), 2600);
-  };
+  }, []);
 
   useEffect(() => {
     if (!scriptUrl) return undefined;
@@ -240,7 +255,59 @@ export function StoreProvider({ children }) {
     return () => { cancel = true; };
   }, [scriptUrl]);
 
+  const applyLiveProducts = useCallback((data) => {
+    if (!data?.ok || !Array.isArray(data.products)) return;
+    const normalized = data.products.map((p) => normalizeProduct(p));
+    setLiveProducts(normalized);
+    setLiveLoaded(true);
+    setSheetNote('Catalogue is live across all devices.');
+
+    const byId = new Map(normalized.map((p) => [p.id, p]));
+    setCart((prev) => {
+      const next = prev
+        .map((item) => {
+          const live = byId.get(item.id);
+          if (!live || live.available === 'NO' || live.stock <= 0) return null;
+          return {
+            ...item,
+            name: live.name,
+            price: live.price,
+            image_url: live.image_url,
+            img: live.image_url,
+            qty: Math.min(Number(item.qty || 1), Number(live.stock)),
+          };
+        })
+        .filter(Boolean);
+      return next.length === prev.length && next.every((v, i) => v.qty === prev[i]?.qty && v.price === prev[i]?.price)
+        ? prev
+        : next;
+    });
+
+    setSelectedProduct((prev) => {
+      if (!prev) return prev;
+      const live = byId.get(prev.id);
+      if (!live || live.available === 'NO') return null;
+      return live;
+    });
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const data = await fetchLiveCatalog();
+      if (data?.ok && Array.isArray(data.products)) {
+        applyLiveProducts(data);
+        return data.products;
+      }
+    } catch {
+      /* retain last known state if momentarily offline */
+    }
+    return null;
+  }, [applyLiveProducts]);
+
   const allProducts = useMemo(() => {
+    if (liveLoaded) {
+      return liveProducts.filter((p) => p.available !== 'NO');
+    }
     const map = new Map();
     const add = (list) => {
       (list || []).forEach((raw) => {
@@ -251,33 +318,42 @@ export function StoreProvider({ children }) {
     };
     add(CATALOG);
     add(sheetProducts);
-    add(liveProducts);
-    add(custom);
-    const catalogIds = new Set(CATALOG.map((p) => p.id));
-    return [...map.values()].sort((a, b) => Number(catalogIds.has(a.id)) - Number(catalogIds.has(b.id)));
-  }, [sheetProducts, liveProducts, custom]);
+    return [...map.values()].filter((p) => p.available !== 'NO');
+  }, [liveLoaded, liveProducts, sheetProducts]);
 
   const products = useMemo(
-    () => allProducts.filter((p) => !hidden.includes(p.id) && p.available !== 'NO' && p.stock > 0),
-    [allProducts, hidden]
+    () => allProducts.filter((p) => p.available !== 'NO' && p.stock > 0),
+    [allProducts]
   );
 
   const storefrontProducts = useMemo(
-    () => allProducts.filter((p) => !hidden.includes(p.id) && p.available !== 'NO'),
-    [allProducts, hidden]
+    () => allProducts.filter((p) => p.available !== 'NO'),
+    [allProducts]
   );
 
   useEffect(() => {
-    let cancel = false;
-    fetchLiveCatalog()
-      .then((data) => {
-        if (cancel || !data?.ok || !Array.isArray(data.products)) return;
-        setLiveProducts(data.products.map((p) => normalizeProduct(p)));
-        if (data.products.length) setSheetNote('Catalogue is live on every phone.');
-      })
-      .catch(() => {});
-    return () => { cancel = true; };
-  }, []);
+    refreshCatalog();
+
+    const onFocusOrShow = () => {
+      refreshCatalog();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshCatalog();
+    };
+    window.addEventListener('focus', onFocusOrShow);
+    window.addEventListener('pageshow', onFocusOrShow);
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refreshCatalog();
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrShow);
+      window.removeEventListener('pageshow', onFocusOrShow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [refreshCatalog]);
 
   useEffect(() => {
     if (!scriptUrl) {
@@ -308,18 +384,24 @@ export function StoreProvider({ children }) {
   const priceTiers = PRICE_TIERS;
   const filteredProducts = useMemo(() => {
     const tier = priceTiers.find((t) => t.id === activePriceTier) || PRICE_TIERS[0];
+    const q = searchQuery.trim().toLowerCase();
     return storefrontProducts.filter((p) => {
       const catOk = activeCategory === 'all' || p.category === activeCategory;
       const priceOk = p.price >= Number(tier.min) && p.price <= Number(tier.max);
-      return catOk && priceOk;
+      if (!catOk || !priceOk) return false;
+      if (!q) return true;
+      return [p.name, p.sku, p.id, p.category, p.fabric, p.description]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q));
     });
-  }, [storefrontProducts, activeCategory, activePriceTier, priceTiers]);
+  }, [storefrontProducts, activeCategory, activePriceTier, priceTiers, searchQuery]);
 
   const filterStatusText = useMemo(() => {
     const cat = activeCategory === 'all' ? 'All collections' : activeCategory;
     const tier = priceTiers.find((t) => t.id === activePriceTier);
-    return `Showing ${filteredProducts.length} pieces • ${cat} • ${tier?.title || 'All prices'}`;
-  }, [filteredProducts.length, activeCategory, activePriceTier, priceTiers]);
+    const searchBit = searchQuery.trim() ? ` • "${searchQuery.trim()}"` : '';
+    return `Showing ${filteredProducts.length} pieces • ${cat} • ${tier?.title || 'All prices'}${searchBit}`;
+  }, [filteredProducts.length, activeCategory, activePriceTier, priceTiers, searchQuery]);
 
   const cartCount = cart.reduce((s, i) => s + Number(i.qty || 0), 0);
   const cartTotal = cart.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 0), 0);
@@ -335,11 +417,14 @@ export function StoreProvider({ children }) {
     email,
   }), [phone.whatsapp, logoUrl, social, hours, email]);
 
-  const productById = (id) => allProducts.find((p) => p.id === id) || CATALOG.find((p) => p.id === id);
+  const productById = (id) => allProducts.find((p) => p.id === id);
 
   const addToCartDirect = useCallback((productId) => {
     const p = productById(productId);
-    if (!p || p.stock < 1) return;
+    if (!p || p.available === 'NO' || p.stock < 1) {
+      showToast('This piece is no longer available.');
+      return;
+    }
     const existing = cart.find((x) => x.id === productId);
     if (!existing && cart.length >= MAX_DISTINCT) {
       alert('Maximum 5 different products can be added to the bag.');
@@ -351,14 +436,18 @@ export function StoreProvider({ children }) {
     }
     const next = existing
       ? cart.map((x) => (x.id === productId ? { ...x, qty: x.qty + 1 } : x))
-      : [...cart, { id: p.id, name: p.name, price: p.price, qty: 1, image_url: p.image_url, img: p.image_url, category: p.category }];
+      : [...cart, { id: p.id, sku: p.sku || '', name: p.name, price: p.price, qty: 1, image_url: p.image_url, img: p.image_url, category: p.category }];
     persistCart(next);
     openCart();
     showToast(`${p.name} added to your bag`);
-  }, [cart, persistCart, openCart, allProducts]);
+  }, [cart, persistCart, openCart, allProducts, showToast]);
 
   const updateCartQty = useCallback((id, delta) => {
     const p = productById(id);
+    if (!p) {
+      persistCart(cart.filter((x) => x.id !== id));
+      return;
+    }
     const next = cart
       .map((x) => {
         if (x.id !== id) return x;
@@ -399,37 +488,53 @@ export function StoreProvider({ children }) {
 
   const placeOrder = async (customer) => {
     const id = orderStamp();
-    const order = normalizeOrder({
+    const requestItems = cart.map((line) => ({
+      id: line.id,
+      sku: line.sku || '',
+      name: line.name,
+      qty: line.qty,
+      price: line.price,
+      image_url: line.image_url,
+      img: line.image_url,
+      cat: line.category,
+      category: line.category,
+      lineTotal: Number(line.price) * Number(line.qty),
+    }));
+
+    const liveRes = await placeLiveOrder({
       id,
-      date: new Date().toISOString(),
-      name: customer.name,
-      phone: customer.phone || customer.mobile,
-      address: [customer.address, customer.city, customer.pincode].filter(Boolean).join(', '),
-      city: customer.city || '',
-      pincode: customer.pincode || '',
-      note: customer.note || customer.notes || '',
-      payment_method: customer.paymentMethod || customer.payment_method || '',
-      items: cart.map((line) => ({
-        id: line.id,
-        name: line.name,
-        qty: line.qty,
-        price: line.price,
-        image_url: line.image_url,
-        img: line.image_url,
-        cat: line.category,
-        category: line.category,
-        lineTotal: Number(line.price) * Number(line.qty),
-      })),
+      customer: {
+        name: customer.name,
+        phone: customer.phone || customer.mobile,
+        mobile: customer.mobile || customer.phone,
+        address: [customer.address, customer.city, customer.pincode].filter(Boolean).join(', '),
+        city: customer.city || '',
+        pincode: customer.pincode || '',
+        paymentMethod: customer.paymentMethod || customer.payment_method || '',
+        note: customer.note || customer.notes || '',
+      },
+      items: requestItems,
       total: cartTotal,
-      status: 'New',
     });
-    setOrders((prev) => [order, ...prev]);
+
+    if (!liveRes?.ok) {
+      await refreshCatalog();
+      throw new Error(liveRes?.error || 'Could not place order. Please review your bag.');
+    }
+
+    if (Array.isArray(liveRes.products)) {
+      applyLiveProducts({ ok: true, products: liveRes.products });
+    }
+
+    const order = normalizeOrder(liveRes.order);
+    setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
     persistCart([]);
     setLastCreatedOrder(order);
     setViewingOrder(order);
+
     if (scriptUrl) {
       try {
-        const data = await postAction(scriptUrl, 'order', {
+        await postAction(scriptUrl, 'order', {
           customer: {
             name: order.name,
             phone: order.phone,
@@ -439,15 +544,8 @@ export function StoreProvider({ children }) {
           items: order.items,
           total: order.total,
         });
-        if (data?.order_id) {
-          const next = { ...order, id: data.order_id, order_number: data.order_id, bill_no: data.order_id };
-          setOrders((prev) => prev.map((o) => (o.id === id ? next : o)));
-          setLastCreatedOrder(next);
-          setViewingOrder(next);
-          return next;
-        }
       } catch {
-        /* local copy already saved */
+        /* live backend order already saved */
       }
     }
     return order;
@@ -468,7 +566,7 @@ export function StoreProvider({ children }) {
       paymentMethod: formData.paymentMethod,
       note: formData.notes || formData.note,
     });
-  }, [cart, cartTotal, scriptUrl, persistCart]);
+  }, [cart, cartTotal, scriptUrl, persistCart, refreshCatalog, applyLiveProducts]);
 
   const sendWhatsAppReceipt = useCallback(() => {
     const order = lastCreatedOrder || viewingOrder;
@@ -515,22 +613,30 @@ export function StoreProvider({ children }) {
       return [];
     }
     const local = orders.filter((o) => String(o.mobile || o.phone || '').replace(/\D/g, '').slice(-10) === digits);
-    if (!scriptUrl) return local;
+    const byId = new Map(local.map((o) => [o.id, o]));
     try {
-      const u = new URL(scriptUrl);
-      u.searchParams.set('action', 'lookup');
-      u.searchParams.set('phone', digits);
-      u.searchParams.set('v', String(Date.now()));
-      const data = JSON.parse(await (await fetch(u.toString())).text());
-      if (data?.ok && Array.isArray(data.orders)) {
-        const remote = data.orders.map(normalizeOrder);
-        const byId = new Map([...local, ...remote].map((o) => [o.id, o]));
-        return [...byId.values()];
+      const live = await lookupLiveOrders(digits);
+      if (live?.ok && Array.isArray(live.orders)) {
+        live.orders.map(normalizeOrder).forEach((o) => byId.set(o.id, o));
       }
     } catch {
-      /* local lookup is enough */
+      /* ignore network failure */
     }
-    return local;
+    if (scriptUrl) {
+      try {
+        const u = new URL(scriptUrl);
+        u.searchParams.set('action', 'lookup');
+        u.searchParams.set('phone', digits);
+        u.searchParams.set('v', String(Date.now()));
+        const data = JSON.parse(await (await fetch(u.toString())).text());
+        if (data?.ok && Array.isArray(data.orders)) {
+          data.orders.map(normalizeOrder).forEach((o) => byId.set(o.id, o));
+        }
+      } catch {
+        /* local lookup is enough */
+      }
+    }
+    return [...byId.values()];
   }, [orders, scriptUrl]);
 
   const handleReviewSubmit = useCallback(async (payload) => {
@@ -569,6 +675,13 @@ export function StoreProvider({ children }) {
   };
 
   const passwordMatches = async (password) => {
+    try {
+      const res = await loginLiveAdmin(password);
+      if (res?.ok) return true;
+      if (res?.httpStatus === 401) return false;
+    } catch {
+      /* fallback only when backend unreachable */
+    }
     if (await localPasswordOk(password)) return true;
     if (!scriptUrl) return false;
     try {
@@ -614,6 +727,8 @@ export function StoreProvider({ children }) {
   const changePassword = async (current, next) => {
     if (!(await passwordMatches(current))) return { ok: false, error: 'Current password is incorrect.' };
     if (!next || next.length < 4) return { ok: false, error: 'Use at least 4 characters.' };
+    const live = await saveLivePassword(current, next);
+    if (!live?.ok) return { ok: false, error: live?.error || 'Could not update password on live server.' };
     if (scriptUrl) {
       try {
         const data = await postAction(scriptUrl, 'password', { password: current, newPassword: next });
@@ -624,7 +739,6 @@ export function StoreProvider({ children }) {
     }
     localStorage.setItem(K.hash, await sha256(next));
     sessionStorage.setItem('rks_admin_pw', next);
-    try { await saveLivePassword(current, next); } catch { /* local password still works on this phone */ }
     return { ok: true };
   };
 
@@ -635,11 +749,33 @@ export function StoreProvider({ children }) {
   };
 
   const syncOrders = async () => {
-    if (!scriptUrl) return { ok: false, error: 'Paste the Google Apps Script URL in Settings first.' };
     const password = sessionStorage.getItem('rks_admin_pw') || '';
-    const data = await fetchOrders(scriptUrl, password);
-    if (!data?.ok) return { ok: false, error: data?.error || 'Sheet refused the request.' };
-    const incoming = (data.orders || []).map(normalizeOrder).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const merged = new Map();
+    let liveOk = false;
+    try {
+      const live = await fetchLiveOrders(password);
+      if (live?.ok && Array.isArray(live.orders)) {
+        liveOk = true;
+        live.orders.map(normalizeOrder).forEach((o) => merged.set(o.id, o));
+      }
+    } catch {
+      /* continue to Google Sheet if configured */
+    }
+
+    if (scriptUrl) {
+      const data = await fetchOrders(scriptUrl, password);
+      if (data?.ok) {
+        (data.orders || []).map(normalizeOrder).forEach((o) => merged.set(o.id, o));
+      } else if (!liveOk) {
+        return { ok: false, error: data?.error || 'Sheet refused the request.' };
+      }
+    }
+
+    if (!liveOk && !scriptUrl) {
+      return { ok: false, error: 'Could not sync orders from server.' };
+    }
+
+    const incoming = [...merged.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
     setOrders(incoming);
     return { ok: true, count: incoming.length };
   };
@@ -648,8 +784,17 @@ export function StoreProvider({ children }) {
     const previous = orders.find((o) => o.id === orderId)?.status || 'New';
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status, order_status: status } : o)));
     if (viewingOrder?.id === orderId) setViewingOrder((o) => ({ ...o, status, order_status: status }));
-    if (!scriptUrl) return { ok: true };
     const password = sessionStorage.getItem('rks_admin_pw') || '';
+    try {
+      const live = await updateLiveOrderStatus(password, orderId, status);
+      if (!live?.ok && live?.httpStatus !== 404) {
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: previous, order_status: previous } : o)));
+        return { ok: false, error: live?.error || 'Could not save the status.' };
+      }
+    } catch {
+      /* fallback to sheet if configured */
+    }
+    if (!scriptUrl) return { ok: true };
     try {
       const data = await postAction(scriptUrl, 'status', { password, orderId, status });
       if (!data?.ok) {
@@ -667,16 +812,22 @@ export function StoreProvider({ children }) {
   const finishDelivery = useCallback(async (id) => updateStatus(id, 'Delivered'), [orders, scriptUrl]);
 
   const deleteOrder = async (orderId) => {
-    if (!scriptUrl) {
-      setOrders((prev) => prev.filter((o) => o.id !== orderId));
-      return { ok: true };
-    }
     const password = sessionStorage.getItem('rks_admin_pw') || '';
     try {
-      const data = await postAction(scriptUrl, 'deleteorder', { password, orderId });
-      if (!data?.ok) return { ok: false, error: data?.error || 'Could not delete that order.' };
+      const live = await deleteLiveOrder(password, orderId);
+      if (!live?.ok && live?.httpStatus !== 404) {
+        return { ok: false, error: live?.error || 'Could not delete that order.' };
+      }
     } catch {
-      return { ok: false, error: 'Could not reach Google Sheet.' };
+      /* continue */
+    }
+    if (scriptUrl) {
+      try {
+        const data = await postAction(scriptUrl, 'deleteorder', { password, orderId });
+        if (!data?.ok) return { ok: false, error: data?.error || 'Could not delete that order.' };
+      } catch {
+        return { ok: false, error: 'Could not reach Google Sheet.' };
+      }
     }
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
     return { ok: true };
@@ -724,12 +875,6 @@ export function StoreProvider({ children }) {
     return { ok: true };
   };
 
-  const applyLiveProducts = (data) => {
-    if (data?.ok && Array.isArray(data.products)) {
-      setLiveProducts(data.products.map((p) => normalizeProduct(p)));
-    }
-  };
-
   const saveProductPhoto = async (file) => {
     if (!file) return { ok: false, error: 'Choose a photo first.' };
     let processed;
@@ -768,26 +913,38 @@ export function StoreProvider({ children }) {
 
   const addProduct = async (draft) => {
     const name = String(draft.name || '').trim();
+    const sku = String(draft.sku || '').trim();
     if (!name) return { ok: false, error: 'Item name is required.' };
     if (allProducts.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
       return { ok: false, error: 'That item is already on the website.' };
     }
+    if (sku && allProducts.some((p) => p.sku && p.sku.toLowerCase() === sku.toLowerCase())) {
+      return { ok: false, error: 'A product with that SKU already exists.' };
+    }
+    const categoryRaw = String(draft.category || draft.cat || 'sarees').trim() || 'sarees';
+    const isTest = Boolean(
+      draft.isTest ||
+      categoryRaw.toLowerCase().includes('test') ||
+      sku.toUpperCase().startsWith('DELETE-TEST') ||
+      name.toUpperCase().includes('DELETE TEST')
+    );
     const product = normalizeProduct({
       id: draft.id || `RKS-${Date.now()}`,
+      sku,
       name,
-      category: draft.category || draft.cat || 'sarees',
+      category: categoryRaw,
       price: draft.price === '' || draft.price == null ? 0 : Number(draft.price),
       stock: draft.stock === '' || draft.stock == null ? 1 : Number(draft.stock),
-      badge: draft.badge || 'NEW',
+      badge: draft.badge || (isTest ? 'TEST' : 'NEW'),
       fabric: draft.fabric || '',
       img: (draft.img || draft.image_url || '').trim() || BRAND.logo,
       desc: (draft.desc || draft.description || '').trim(),
       available: 'YES',
+      isTest,
     });
     if (String(product.image_url || '').startsWith('data:')) {
       return { ok: false, error: 'Save the photo with Take photo or Gallery first so every phone can see it.' };
     }
-    setCustom((prev) => [product, ...prev]);
     const password = sessionStorage.getItem('rks_admin_pw') || '';
     try {
       const live = await saveLiveProduct(password, product);
@@ -817,10 +974,6 @@ export function StoreProvider({ children }) {
 
   const updateProduct = async (id, patch) => {
     const current = productById(id);
-    const apply = (p) => (p.id === id ? normalizeProduct({ ...p, ...patch }) : p);
-    setCustom((prev) => prev.map(apply));
-    setSheetProducts((prev) => (prev ? prev.map(apply) : prev));
-    setLiveProducts((prev) => prev.map(apply));
     const next = normalizeProduct({ ...(current || {}), ...patch, id });
     const password = sessionStorage.getItem('rks_admin_pw') || '';
     try {
@@ -837,25 +990,40 @@ export function StoreProvider({ children }) {
   };
 
   const deleteProduct = async (id) => {
-    setHidden((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setCustom((prev) => prev.filter((p) => p.id !== id));
     const password = sessionStorage.getItem('rks_admin_pw') || '';
+    if (!password) {
+      return { ok: false, error: 'Admin session expired. Please log in again.' };
+    }
+    let live;
     try {
-      const live = await hideLiveProduct(password, id);
-      if (live?.ok) applyLiveProducts(live);
+      live = await deleteLiveProduct(password, id);
     } catch {
-      /* still hidden on this phone */
+      return { ok: false, error: 'Could not reach the backend server to delete this product.' };
     }
+    if (!live?.ok) {
+      if (live?.httpStatus === 401) {
+        logout();
+      }
+      return { ok: false, error: live?.error || 'Failed to delete product from database.' };
+    }
+
+    applyLiveProducts(live);
+    setCart((prev) => prev.filter((item) => item.id !== id));
+    if (selectedProduct?.id === id) {
+      setSelectedProduct(null);
+      closeModal('productDetailModal');
+    }
+
     if (scriptUrl) {
-      try { await postAction(scriptUrl, 'updateproduct', { password, id, available: 'NO' }); } catch { /* local hide */ }
+      try { await postAction(scriptUrl, 'deleteproduct', { password, id }); } catch { /* live db already deleted */ }
     }
-    return { ok: true };
+    return { ok: true, deletedId: id, imageCleanedUp: Boolean(live.imageCleanedUp) };
   };
 
   const restockProduct = async (id, add) => {
     const p = productById(id);
     if (!p) return { ok: false, error: 'Product not found.' };
-    return updateProduct(id, { stock: Number(p.stock || 0) + Number(add || 0) });
+    return updateProduct(id, { stock: Math.max(0, Number(p.stock || 0) + Number(add || 0)) });
   };
 
   const setWhatsapp = async (input) => {
@@ -886,6 +1054,8 @@ export function StoreProvider({ children }) {
   const value = {
     products: storefrontProducts,
     allProducts,
+    liveLoaded,
+    refreshCatalog,
     categories: categoryRows,
     heroSlides,
     reviews: localReviews,
@@ -907,6 +1077,8 @@ export function StoreProvider({ children }) {
     setViewingOrder,
     activeCategory,
     activePriceTier,
+    searchQuery,
+    setSearchQuery,
     priceTiers,
     filteredProducts,
     filterStatusText,
@@ -916,6 +1088,7 @@ export function StoreProvider({ children }) {
     resetFilters: () => {
       setActiveCategory('all');
       setActivePriceTier('all');
+      setSearchQuery('');
     },
     openCart,
     closeCart,
@@ -992,7 +1165,7 @@ export function StoreProvider({ children }) {
       return saveShop({ categories: next });
     },
     fetchCategories: async () => {},
-    fetchProducts: async () => {},
+    fetchProducts: refreshCatalog,
     fetchHero: async () => {},
     fetchReviews: async () => {},
     uploadFile: saveProductPhoto,

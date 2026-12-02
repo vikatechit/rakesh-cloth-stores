@@ -373,6 +373,20 @@ function doPost(e) {
       return json({ ok: false, error: 'Product not found' });
     }
 
+    if (action === 'deleteproduct') {
+      if (!passwordOk(payload.password)) return json({ ok: false, error: 'Unauthorized' });
+      const products = ss.getSheetByName('Products');
+      const rows = products.getDataRange().getValues();
+      var deleted = false;
+      for (var dp = rows.length - 1; dp >= 1; dp--) {
+        if (String(rows[dp][0]) === String(payload.id || '')) {
+          products.deleteRow(dp + 1);
+          deleted = true;
+        }
+      }
+      return deleted ? json({ ok: true }) : json({ ok: false, error: 'Product not found' });
+    }
+
     if (action === 'status') {
       if (!passwordOk(payload.password)) return json({ ok: false, error: 'Unauthorized' });
       const orders = ss.getSheetByName('Orders');

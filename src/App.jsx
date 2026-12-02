@@ -13,6 +13,7 @@ import Checkout from './pages/Checkout';
 import Success from './pages/Success';
 import LegalPage from './pages/LegalPage';
 import Admin from './pages/Admin';
+import ProductDetail from './pages/ProductDetail';
 
 export default function App() {
   return (
@@ -25,6 +26,7 @@ export default function App() {
             <Route path="/categories" element={<Categories />} />
             <Route path="/shop" element={<Shop />} />
             <Route path="/shop/:slug" element={<Shop />} />
+            <Route path="/product/:id" element={<ProductDetail />} />
             <Route path="/how" element={<How />} />
             <Route path="/reviews" element={<ReviewsPage />} />
             <Route path="/about" element={<About />} />
