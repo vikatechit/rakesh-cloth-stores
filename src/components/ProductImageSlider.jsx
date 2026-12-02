@@ -21,7 +21,7 @@ export default function ProductImageSlider({
 
   const [dragOffset, setDragOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const touchRef = useRef({ x: 0, y: 0, active: false, axis: null });
+  const touchRef = useRef({ x: 0, y: 0, dx: 0, dy: 0, active: false, axis: null });
   const thumbsRef = useRef(null);
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export default function ProductImageSlider({
   const handleTouchStart = (e) => {
     if (count <= 1 || e.touches.length !== 1) return;
     const t = e.touches[0];
-    touchRef.current = { x: t.clientX, y: t.clientY, active: true, axis: null };
+    touchRef.current = { x: t.clientX, y: t.clientY, dx: 0, dy: 0, active: true, axis: null };
     setDragging(false);
     setDragOffset(0);
   };
@@ -71,6 +71,8 @@ export default function ProductImageSlider({
     const t = e.touches[0];
     const dx = t.clientX - touchRef.current.x;
     const dy = t.clientY - touchRef.current.y;
+    touchRef.current.dx = dx;
+    touchRef.current.dy = dy;
 
     if (!touchRef.current.axis) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
@@ -86,16 +88,19 @@ export default function ProductImageSlider({
 
   const handleTouchEnd = (e) => {
     if (!touchRef.current.active) return;
-    const axis = touchRef.current.axis;
-    const dx = dragOffset;
-    touchRef.current = { x: 0, y: 0, active: false, axis: null };
+    const endTouch = e.changedTouches?.[0];
+    const finalDx = endTouch ? endTouch.clientX - touchRef.current.x : touchRef.current.dx;
+    const finalDy = endTouch ? endTouch.clientY - touchRef.current.y : touchRef.current.dy;
+    const axis = touchRef.current.axis || (Math.abs(finalDx) >= Math.abs(finalDy) ? 'x' : 'y');
+
+    touchRef.current = { x: 0, y: 0, dx: 0, dy: 0, active: false, axis: null };
     setDragging(false);
     setDragOffset(0);
 
     if (axis === 'x' && count > 1) {
       e.stopPropagation();
-      if (dx <= -40) setActiveIndex((i) => (i + 1) % count);
-      else if (dx >= 40) setActiveIndex((i) => (i - 1 + count) % count);
+      if (finalDx <= -35) setActiveIndex((i) => (i + 1) % count);
+      else if (finalDx >= 35) setActiveIndex((i) => (i - 1 + count) % count);
     }
   };
 
