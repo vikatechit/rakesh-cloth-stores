@@ -72,12 +72,32 @@ export async function saveLivePassword(password, newPassword) {
   );
 }
 
-export async function uploadLivePhoto(password, { name, mime, data }) {
+export async function saveLiveCategory(password, category) {
+  return parse(
+    await fetch('/api/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, action: 'category', category }),
+    })
+  );
+}
+
+export async function saveLiveCategories(password, categories) {
+  return parse(
+    await fetch('/api/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, action: 'categories', categories }),
+    })
+  );
+}
+
+export async function uploadLivePhoto(password, { name, mime, data, folder = 'photos' }) {
   return parse(
     await fetch('/api/photo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password, name, mime, data }),
+      body: JSON.stringify({ password, name, mime, data, folder }),
     })
   );
 }

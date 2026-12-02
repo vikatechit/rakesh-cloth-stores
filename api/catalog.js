@@ -4,6 +4,8 @@ import {
   hashPassword,
   json,
   mutateCatalog,
+  normalizeCategories,
+  normalizeCategory,
   normalizeImageList,
   passwordOk,
   publicProduct,
@@ -49,7 +51,7 @@ export async function performDeleteProduct(id, password) {
 
   const savedProducts = activeOnly(result.saved.products);
   const deletedUrls = normalizeImageList(deletedProduct);
-  const cleanedCount = await cleanupUnusedBlobImages(deletedUrls, result.saved.products);
+  const cleanedCount = await cleanupUnusedBlobImages(deletedUrls, result.saved.products, result.saved.categories);
 
   return {
     status: 200,
@@ -59,6 +61,7 @@ export async function performDeleteProduct(id, password) {
       imageCleanedUp: cleanedCount > 0,
       cleanedImagesCount: cleanedCount,
       products: savedProducts,
+      categories: result.saved.categories,
       inventory: result.saved.inventory,
       version: result.saved.version,
       updatedAt: result.saved.updatedAt,
@@ -97,6 +100,7 @@ export default async function handler(req, res) {
       return json(res, 200, {
         ok: true,
         products: active,
+        categories: catalog.categories,
         inventory: catalog.inventory,
         version: catalog.version,
         updatedAt: catalog.updatedAt,
@@ -134,7 +138,57 @@ export default async function handler(req, res) {
         return { nextCatalog: { ...current, passwordHash: hashPassword(next) } };
       });
       if (result.abort) return json(res, result.status, result.body);
-      return json(res, 200, { ok: true, products: activeOnly(result.saved.products) });
+      return json(res, 200, { ok: true, products: activeOnly(result.saved.products), categories: result.saved.categories });
+    }
+
+    if (action === 'category' || action === 'categories') {
+      let replacedImages = [];
+      let savedCategory = null;
+      const result = await mutateCatalog((current) => {
+        if (!passwordOk(password, current)) {
+          return { abort: true, status: 401, body: { ok: false, error: 'Unauthorized' } };
+        }
+        if (action === 'categories' && Array.isArray(body.categories)) {
+          const nextCategories = normalizeCategories(body.categories);
+          const nextUrls = new Set(nextCategories.map((c) => c.image_url).filter(Boolean));
+          replacedImages = (current.categories || [])
+            .map((c) => c.image_url)
+            .filter((u) => u && !nextUrls.has(u));
+          return { nextCatalog: { ...current, categories: nextCategories } };
+        }
+        const incomingCat = body.category || body;
+        const targetSlug = String(incomingCat?.slug || incomingCat?.id || '').toLowerCase();
+        if (!targetSlug && !String(incomingCat?.title || '').trim()) {
+          return { abort: true, status: 400, body: { ok: false, error: 'Category identifier or title is required.' } };
+        }
+        const list = [...(current.categories || [])];
+        const idx = list.findIndex((c) => c.slug === targetSlug || c.id === targetSlug);
+        const existing = idx >= 0 ? list[idx] : {};
+        const updated = normalizeCategory(
+          { ...existing, ...incomingCat, updatedAt: new Date().toISOString() },
+          existing
+        );
+        if (existing.image_url && existing.image_url !== updated.image_url) {
+          replacedImages.push(existing.image_url);
+        }
+        if (idx >= 0) list[idx] = updated;
+        else list.push(updated);
+        savedCategory = updated;
+        return { nextCatalog: { ...current, categories: list } };
+      });
+
+      if (result.abort) return json(res, result.status, result.body);
+      if (replacedImages.length) {
+        await cleanupUnusedBlobImages(replacedImages, result.saved.products, result.saved.categories);
+      }
+      return json(res, 200, {
+        ok: true,
+        categories: result.saved.categories,
+        category: savedCategory,
+        products: activeOnly(result.saved.products),
+        version: result.saved.version,
+        updatedAt: result.saved.updatedAt,
+      });
     }
 
     if (action === 'delete') {
@@ -187,12 +241,13 @@ export default async function handler(req, res) {
     if (result.abort) return json(res, result.status, result.body);
 
     if (removedImages.length) {
-      await cleanupUnusedBlobImages(removedImages, result.saved.products);
+      await cleanupUnusedBlobImages(removedImages, result.saved.products, result.saved.categories);
     }
 
     return json(res, 200, {
       ok: true,
       products: activeOnly(result.saved.products),
+      categories: result.saved.categories,
       inventory: result.saved.inventory,
       product: result.savedProduct,
       version: result.saved.version,

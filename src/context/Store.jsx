@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { CATALOG, HERO_SLIDES, REVIEWS } from '../data/catalog';
-import { BRAND, CATEGORIES, PRICE_TIERS, SHOP_ADDRESS, formatWhatsapp, waLink } from '../data/brand';
+import { BRAND, CATEGORIES, CATEGORY_FALLBACK_IMAGE, PRICE_TIERS, SHOP_ADDRESS, formatWhatsapp, waLink } from '../data/brand';
 import { checkPassword, fetchOrders, fetchProducts, fetchSettings, postAction, uploadImage } from '../lib/sheets';
 import {
   deleteLiveOrder,
@@ -10,6 +10,7 @@ import {
   loginLiveAdmin,
   lookupLiveOrders,
   placeLiveOrder,
+  saveLiveCategory,
   saveLivePassword,
   saveLiveProduct,
   updateLiveOrderStatus,
@@ -190,7 +191,16 @@ export function StoreProvider({ children }) {
   });
   const [categoryRows, setCategoryRows] = useState(() => {
     const saved = read(K.categories, []);
-    return saved.length ? saved : CATEGORIES;
+    if (!Array.isArray(saved) || !saved.length) return CATEGORIES;
+    return saved.map((c) => {
+      const url = String(c?.image_url || '').trim();
+      const cleanUrl = /images\.unsplash\.com/i.test(url) ? '' : url;
+      return {
+        ...c,
+        mode: c?.mode === 'manual' || c?.mode === 'auto' ? c.mode : (cleanUrl ? 'manual' : 'auto'),
+        image_url: cleanUrl,
+      };
+    });
   });
   const [sheetProducts, setSheetProducts] = useState(null);
   const [liveProducts, setLiveProducts] = useState([]);
@@ -280,7 +290,11 @@ export function StoreProvider({ children }) {
   }, [scriptUrl]);
 
   const applyLiveProducts = useCallback((data) => {
-    if (!data?.ok || !Array.isArray(data.products)) return;
+    if (!data?.ok) return;
+    if (Array.isArray(data.categories) && data.categories.length) {
+      setCategoryRows(data.categories);
+    }
+    if (!Array.isArray(data.products)) return;
     const normalized = data.products.map((p) => normalizeProduct(p));
     setLiveProducts(normalized);
     setLiveLoaded(true);
@@ -353,6 +367,60 @@ export function StoreProvider({ children }) {
   const storefrontProducts = useMemo(
     () => allProducts.filter((p) => p.available !== 'NO'),
     [allProducts]
+  );
+
+  const resolvedCategories = useMemo(
+    () =>
+      categoryRows.map((cat) => {
+        const mode = cat?.mode === 'manual' ? 'manual' : 'auto';
+        const manualUrl = String(cat?.image_url || '').trim();
+        const validManual = manualUrl && !/images\.unsplash\.com/i.test(manualUrl) ? manualUrl : '';
+
+        if (mode === 'manual' && validManual) {
+          return {
+            ...cat,
+            mode,
+            image_url: validManual,
+            displayImage: validManual,
+            imageSource: 'manual',
+            isFallback: false,
+            sourceProductName: '',
+          };
+        }
+
+        if (mode === 'auto') {
+          const slug = String(cat?.slug || cat?.id || '').toLowerCase();
+          const eligible = storefrontProducts.filter((p) => {
+            if (!p || p.available === 'NO' || p.category !== slug) return false;
+            const firstImg = String(p.images?.[0] || p.image_url || p.img || '').trim();
+            return Boolean(firstImg) && firstImg !== CATEGORY_FALLBACK_IMAGE && !/images\.unsplash\.com/i.test(firstImg);
+          });
+          if (eligible.length) {
+            const chosen = eligible[0];
+            const firstImg = String(chosen.images?.[0] || chosen.image_url || chosen.img).trim();
+            return {
+              ...cat,
+              mode,
+              image_url: validManual,
+              displayImage: firstImg,
+              imageSource: 'auto',
+              isFallback: false,
+              sourceProductName: chosen.name,
+            };
+          }
+        }
+
+        return {
+          ...cat,
+          mode,
+          image_url: validManual,
+          displayImage: CATEGORY_FALLBACK_IMAGE,
+          imageSource: 'fallback',
+          isFallback: true,
+          sourceProductName: '',
+        };
+      }),
+    [categoryRows, storefrontProducts]
   );
 
   useEffect(() => {
@@ -899,7 +967,7 @@ export function StoreProvider({ children }) {
     return { ok: true };
   };
 
-  const saveProductPhoto = async (file) => {
+  const saveProductPhoto = async (file, { folder = 'photos' } = {}) => {
     if (!file) return { ok: false, error: 'Choose a photo first.' };
     let processed;
     try {
@@ -914,8 +982,12 @@ export function StoreProvider({ children }) {
         name: processed.name,
         mime: processed.mime,
         data: base64,
+        folder,
       });
       if (live?.ok && live.url) return { ok: true, url: live.url };
+      if (live?.httpStatus === 400 || live?.httpStatus === 401) {
+        return { ok: false, error: live?.error || 'Could not upload this photo.' };
+      }
     } catch {
       /* try Google Drive next */
     }
@@ -933,6 +1005,21 @@ export function StoreProvider({ children }) {
       }
     }
     return { ok: false, error: 'The photo could not be saved for every phone. Check the internet and try again.' };
+  };
+
+  const saveCategoryPhoto = async (file) => {
+    if (!file) return { ok: false, error: 'Choose an image file first.' };
+    const type = String(file.type || '').toLowerCase();
+    const name = String(file.name || '').toLowerCase();
+    const allowedType = ['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/webp'].includes(type);
+    const allowedExt = /\.(jpe?g|png|webp)$/i.test(name);
+    if (!allowedType && !allowedExt) {
+      return { ok: false, error: 'Please select a JPG, JPEG, PNG, or WEBP image.' };
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      return { ok: false, error: 'Image file is too large. Please choose an image under 15 MB.' };
+    }
+    return saveProductPhoto(file, { folder: 'categories' });
   };
 
   const addProduct = async (draft) => {
@@ -1095,7 +1182,8 @@ export function StoreProvider({ children }) {
     allProducts,
     liveLoaded,
     refreshCatalog,
-    categories: categoryRows,
+    categories: resolvedCategories,
+    rawCategories: categoryRows,
     heroSlides,
     reviews: localReviews,
     storeSettings,
@@ -1184,31 +1272,59 @@ export function StoreProvider({ children }) {
       });
     },
     saveCategory: async (payload) => {
+      const password = sessionStorage.getItem('rks_admin_pw') || '';
+      if (!password) {
+        return { ok: false, error: 'Admin session expired. Please log in again.' };
+      }
       const row = {
         id: payload.id || payload.slug || slugify(payload.title),
         slug: payload.slug || slugify(payload.title),
-        title: payload.title,
-        short: payload.short || payload.title,
-        cta: payload.cta || 'SHOP →',
-        image_url: payload.image_url,
+        title: String(payload.title || '').trim(),
+        short: String(payload.short || payload.title || '').trim(),
+        cta: String(payload.cta || 'SHOP →').trim(),
+        mode: payload.mode === 'manual' ? 'manual' : 'auto',
+        image_url: String(payload.image_url || '').trim(),
       };
-      const next = payload.id
-        ? categoryRows.map((c) => (c.id === payload.id ? { ...c, ...row } : c))
-        : [...categoryRows, row];
-      setCategoryRows(next);
-      return saveShop({ categories: next });
+      if (!row.title || !row.slug) {
+        return { ok: false, error: 'Category title is required.' };
+      }
+      if (row.image_url.startsWith('data:')) {
+        return { ok: false, error: 'Upload the category image first.' };
+      }
+      let live;
+      try {
+        live = await saveLiveCategory(password, row);
+      } catch {
+        return { ok: false, error: 'Could not reach the backend server to save this category.' };
+      }
+      if (!live?.ok) {
+        if (live?.httpStatus === 401) logout();
+        return { ok: false, error: live?.error || 'Could not save category changes.' };
+      }
+      if (Array.isArray(live.categories)) {
+        setCategoryRows(live.categories);
+      }
+      if (scriptUrl) {
+        try {
+          await postAction(scriptUrl, 'shop', { password, categories: live.categories || categoryRows });
+        } catch {
+          /* live DB already saved */
+        }
+      }
+      return { ok: true, categories: live.categories, category: live.category };
     },
     deleteCategory: async (id) => {
       const next = categoryRows.filter((c) => c.id !== id);
       setCategoryRows(next);
       return saveShop({ categories: next });
     },
-    fetchCategories: async () => {},
+    fetchCategories: refreshCatalog,
     fetchProducts: refreshCatalog,
     fetchHero: async () => {},
     fetchReviews: async () => {},
     uploadFile: saveProductPhoto,
     saveProductPhoto,
+    saveCategoryPhoto,
     activeReviewIndex,
     triggerStackNext: () => setActiveReviewIndex((prev) => (localReviews.length ? (prev + 1) % localReviews.length : 0)),
     isAdmin: authed,

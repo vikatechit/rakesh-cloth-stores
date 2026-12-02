@@ -18,12 +18,14 @@ export const BRAND = {
   logo: '/logo.png',
 };
 
+export const CATEGORY_FALLBACK_IMAGE = BRAND.logo;
+
 export const CATEGORIES = [
-  { id: 'sarees', slug: 'sarees', title: 'DESIGNER SAREES', short: 'Sarees', cta: 'SHOP SAREES →', image_url: 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=800&auto=format&fit=crop&q=80' },
-  { id: 'pattu', slug: 'pattu', title: 'PATTU SAREES', short: 'Pattu', cta: 'ROYAL SILK →', image_url: 'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?w=800&auto=format&fit=crop&q=80' },
-  { id: 'lehengas', slug: 'lehengas', title: 'LEHENGAS', short: 'Lehengas', cta: 'BRIDAL SETS →', image_url: 'https://images.unsplash.com/photo-1596783074918-c84cb06531ca?w=800&auto=format&fit=crop&q=80' },
-  { id: 'suiting', slug: 'suiting', title: 'SUITING', short: 'Suiting', cta: 'PREMIUM PIECES →', image_url: 'https://images.unsplash.com/photo-1594938298603-c8148cfe4511?w=800&auto=format&fit=crop&q=80' },
-  { id: 'shirting', slug: 'shirting', title: 'SHIRTING', short: 'Shirting', cta: 'FINE FABRICS →', image_url: 'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=800&auto=format&fit=crop&q=80' },
+  { id: 'sarees', slug: 'sarees', title: 'DESIGNER SAREES', short: 'Sarees', cta: 'SHOP SAREES →', mode: 'auto', image_url: '' },
+  { id: 'pattu', slug: 'pattu', title: 'PATTU SAREES', short: 'Pattu', cta: 'ROYAL SILK →', mode: 'auto', image_url: '' },
+  { id: 'lehengas', slug: 'lehengas', title: 'LEHENGAS', short: 'Lehengas', cta: 'BRIDAL SETS →', mode: 'auto', image_url: '' },
+  { id: 'suiting', slug: 'suiting', title: 'SUITING', short: 'Suiting', cta: 'PREMIUM PIECES →', mode: 'auto', image_url: '' },
+  { id: 'shirting', slug: 'shirting', title: 'SHIRTING', short: 'Shirting', cta: 'FINE FABRICS →', mode: 'auto', image_url: '' },
 ];
 
 export const PRICE_TIERS = [

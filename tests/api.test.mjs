@@ -341,4 +341,97 @@ describe('Catalog & Permanent Deletion API', () => {
     assert.equal(blobs.has('photos/saree-3.jpg'), false);
     assert.equal(blobs.has('photos/saree-4.jpg'), false);
   });
+
+  it('manages dynamic category covers without demo URLs, persists manual/auto modes, and protects category-referenced blobs', async () => {
+    blobs.clear();
+    blobs.set('categories/custom-pattu.jpg', { body: 'catimg', etag: '"c1"' });
+    blobs.set('photos/pattu-prod.jpg', { body: 'prodimg', etag: '"p1"' });
+    const catUrl = 'https://test.public.blob.vercel-storage.com/categories/custom-pattu.jpg';
+    const prodUrl = 'https://test.public.blob.vercel-storage.com/photos/pattu-prod.jpg';
+
+    // 1. Initial GET returns all 5 default categories with mode: 'auto' and NO Unsplash URLs
+    const getRes = mockRes();
+    await catalogHandler({ method: 'GET', query: {}, headers: {} }, getRes);
+    assert.equal(getRes.result.statusCode, 200);
+    assert.equal(getRes.result.body.categories.length, 5);
+    for (const c of getRes.result.body.categories) {
+      assert.equal(c.mode, 'auto');
+      assert.equal(/unsplash/i.test(c.image_url), false);
+    }
+
+    // 2. Unauthorized category save returns 401
+    const unauthRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: { password: 'bad', action: 'category', category: { slug: 'pattu', mode: 'manual', image_url: catUrl } },
+      },
+      unauthRes
+    );
+    assert.equal(unauthRes.result.statusCode, 401);
+
+    // 3. Save manual cover image for Pattu Sarees
+    const saveCatRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: { password: '1234', action: 'category', category: { slug: 'pattu', mode: 'manual', image_url: catUrl } },
+      },
+      saveCatRes
+    );
+    assert.equal(saveCatRes.result.statusCode, 200);
+    const pattu = saveCatRes.result.body.categories.find((c) => c.slug === 'pattu');
+    assert.equal(pattu.mode, 'manual');
+    assert.equal(pattu.image_url, catUrl);
+
+    // 4. Choosing a product photo as category cover protects that photo even if the product is deleted
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: {
+          password: '1234',
+          action: 'upsert',
+          product: { id: 'RKS-PATTU-1', name: 'Pattu Test', category: 'pattu', price: 7000, stock: 2, image_url: prodUrl },
+        },
+      },
+      mockRes()
+    );
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: { password: '1234', action: 'category', category: { slug: 'pattu', mode: 'manual', image_url: prodUrl } },
+      },
+      mockRes()
+    );
+    // Old custom-pattu.jpg was replaced and cleaned up
+    assert.equal(blobs.has('categories/custom-pattu.jpg'), false);
+    // Delete product RKS-PATTU-1 -> prodUrl is still used as category cover so blob must remain
+    await catalogHandler(
+      { method: 'DELETE', query: { id: 'RKS-PATTU-1' }, headers: { 'x-admin-password': '1234' }, body: {} },
+      mockRes()
+    );
+    assert.equal(blobs.has('photos/pattu-prod.jpg'), true);
+
+    // 5. Remove category image and switch back to auto -> prodUrl is now unused and cleaned up
+    const clearCatRes = mockRes();
+    await catalogHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: { password: '1234', action: 'category', category: { slug: 'pattu', mode: 'auto', image_url: '' } },
+      },
+      clearCatRes
+    );
+    assert.equal(clearCatRes.result.statusCode, 200);
+    assert.equal(blobs.has('photos/pattu-prod.jpg'), false);
+  });
 });

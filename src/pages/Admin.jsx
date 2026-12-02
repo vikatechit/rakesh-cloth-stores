@@ -7,6 +7,7 @@ import { money } from '../lib/format';
 import { downloadOrdersExcel } from '../lib/excel';
 import PhotoPicker from '../components/PhotoPicker';
 import FileUploadZone from '../components/FileUploadZone';
+import CategoryManager from '../components/CategoryManager';
 import { PHOTO_ACCEPT } from '../lib/image';
 
 const STATUSES = ['New', 'Confirmed', 'Packed', 'Out for delivery', 'Delivered', 'Cancelled'];
@@ -43,7 +44,6 @@ export default function Admin() {
   const [socialForm, setSocialForm] = useState(store.social);
   const [addressForm, setAddressForm] = useState(EMPTY_ADDRESS);
   const [heroForm, setHeroForm] = useState({ label: '', image_url: '', link: '/shop' });
-  const [catForm, setCatForm] = useState({ title: '', cta: 'SHOP →', image_url: '' });
   const [busy, setBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoProgress, setPhotoProgress] = useState('');
@@ -201,12 +201,21 @@ export default function Admin() {
         <button type="button" className="outline-gold-btn" onClick={store.logout}>Log out</button>
       </div>
       <div className="rks-tabs">
-        {['overview', 'orders', 'catalogue', 'settings', 'where'].map((id) => (
-          <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{id}</button>
+        {[
+          { id: 'overview', label: 'overview' },
+          { id: 'orders', label: 'orders' },
+          { id: 'catalogue', label: 'catalogue' },
+          { id: 'categories', label: 'Category Management' },
+          { id: 'settings', label: 'settings' },
+          { id: 'where', label: 'where' },
+        ].map((t) => (
+          <button key={t.id} type="button" className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>{t.label}</button>
         ))}
       </div>
       {notice ? <p className="rks-ok">{notice}</p> : null}
       {error && tab !== 'catalogue' && !gate ? <p className="rks-err">{error}</p> : null}
+
+      {tab === 'categories' && <CategoryManager onNotice={setNotice} onError={setError} />}
 
       {tab === 'overview' && (
         <>
@@ -557,19 +566,6 @@ export default function Admin() {
                 <li key={slide.id}>{slide.label} <button type="button" className="text-btn" onClick={() => store.deleteHeroSlide(slide.id)}>Remove</button></li>
               ))}
             </ul>
-          </form>
-
-          <form className="luxury-form rks-panel" onSubmit={async (e) => {
-            e.preventDefault();
-            await store.saveCategory(catForm);
-            setCatForm({ title: '', cta: 'SHOP →', image_url: '' });
-            setNotice('Category saved.');
-          }}>
-            <h2>Categories</h2>
-            <div className="form-group"><label>Title</label><input value={catForm.title} onChange={(e) => setCatForm({ ...catForm, title: e.target.value })} required /></div>
-            <div className="form-group"><label>Button text</label><input value={catForm.cta} onChange={(e) => setCatForm({ ...catForm, cta: e.target.value })} /></div>
-            <div className="form-group"><label>Image URL</label><input value={catForm.image_url} onChange={(e) => setCatForm({ ...catForm, image_url: e.target.value })} required /></div>
-            <button className="gold-luxury-btn" type="submit">Add category</button>
           </form>
 
           <form className="luxury-form rks-panel" onSubmit={async (e) => {
