@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CATEGORY_FALLBACK_IMAGE } from '../data/brand';
 import { useStore } from '../context/Store';
 import FileUploadZone from './FileUploadZone';
@@ -32,37 +32,27 @@ export default function CategoryManager({ onNotice, onError }) {
   const [uploadingSlug, setUploadingSlug] = useState('');
   const [savingSlug, setSavingSlug] = useState('');
   const [pickingFor, setPickingFor] = useState(null);
+  const serverSnapshotRef = useRef({});
 
   useEffect(() => {
     setDrafts((prev) => {
-      const next = {};
+      const next = { ...prev };
+      let changed = false;
       for (const cat of store.categories) {
-        next[cat.slug] = prev[cat.slug] || {
+        const serverVal = {
           mode: cat.mode === 'manual' ? 'manual' : 'auto',
           image_url: cat.image_url || '',
         };
+        const snapKey = JSON.stringify(serverVal);
+        if (!next[cat.slug] || serverSnapshotRef.current[cat.slug] !== snapKey) {
+          serverSnapshotRef.current[cat.slug] = snapKey;
+          next[cat.slug] = serverVal;
+          changed = true;
+        }
       }
-      return next;
+      return changed ? next : prev;
     });
   }, [store.categories]);
-
-  const syncDraftFromSaved = (cat) => {
-    setDrafts((prev) => ({
-      ...prev,
-      [cat.slug]: {
-        mode: cat.mode === 'manual' ? 'manual' : 'auto',
-        image_url: cat.image_url || '',
-      },
-    }));
-  };
-
-  useEffect(() => {
-    for (const cat of store.categories) {
-      if (!savingSlug && !uploadingSlug) {
-        syncDraftFromSaved(cat);
-      }
-    }
-  }, [store.rawCategories]);
 
   const categoryProducts = useMemo(() => {
     if (!pickingFor) return [];
